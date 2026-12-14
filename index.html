@@ -84,6 +84,15 @@
     #recentList li .n small { display: block; color: var(--muted); }
     #recentList li button { background: none; border: 0; color: var(--muted); font-size: 18px; padding: 4px 8px; }
 
+    /* Print sheet (only used by the Print Bridge build) */
+    input.txt { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+      border-radius: 10px; padding: 10px; font: inherit; }
+    select.wide { width: 100%; }
+    .lbl { color: var(--muted); font-size: 13px; min-width: 52px; }
+    .big2 { flex: 1; padding: 12px; font-weight: 700; font-size: 16px; }
+    .chip.warn { border-color: var(--bad); color: var(--bad); }
+    #bar button { min-width: 0; }
+
     /* Parts list */
     #partsList { list-style: none; margin: 0; padding: 0; }
     #partsList li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
@@ -113,7 +122,7 @@
   <div id="view"></div>
 
   <div id="top">
-    <div id="fileName">STL Viewer<small>Keine Datei geöffnet</small></div>
+    <div id="fileName"><span class="appname">STL Viewer</span><small>Keine Datei geöffnet</small></div>
     <button class="iconbtn" id="btnFit" title="Einpassen">⤢</button>
   </div>
   <div id="dims"></div>
@@ -122,7 +131,7 @@
   <div id="empty">
     <div>
       <b>STL, 3MF, OBJ oder STEP öffnen</b>
-      Datei wählen, oder in einer anderen App<br>„Teilen“ → „STL Viewer“ antippen.<br>
+      Datei wählen, oder in einer anderen App<br>„Teilen“ → „<span class="appname">STL Viewer</span>“ antippen.<br>
       Alles bleibt auf dem Handy.
       <br><button class="big" id="btnOpenBig">Datei öffnen</button>
     </div>

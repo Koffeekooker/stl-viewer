@@ -9,16 +9,27 @@ Messen zwischen zwei Punkten (rastet an Ecken ein) · Fläche aufs Bett legen, 9
 Überhang-Anzeige mit Winkel-Slider · Dünne-Wand-Prüfung (Standard 0,72 mm) · Teileliste mit Ein-/Ausblenden bei mehrteiligen 3MF/STEP · Drahtgitter beim „Fläche aufs Bett“ ·
 Zuletzt geöffnete Dateien (offline gespeichert) · Android „Teilen → STL Viewer“.
 
+## Zwei Apps aus einem Quellcode
+
+- **STL Viewer** (dieses Repo): für unterwegs, Drucker auf der Arbeit oder bei Freunden.
+- **Print Bridge** ([print-bridge](https://github.com/Koffeekooker/print-bridge)): dieselbe App plus
+  Knopf **Drucken** – slicen auf dem eigenen Mac mit OrcaSlicer und direkt an die eigenen Drucker senden.
+
+Der gesamte App-Quellcode liegt hier. Die Druck-Funktion steckt in `src/print.js` und wird nur in die
+Print-Bridge-Variante eingebaut (`__PRINT__` beim Bauen); der STL Viewer enthält sie nicht.
+
 ## Aufbau
-- `index.html` – Oberfläche (HTML + CSS)
-- `src/main.js` – gesamte Logik (kommentiert), wird mit three.js zu `app.js` gebündelt
+- `index.html` – Oberfläche (HTML + CSS), für beide Apps gleich
+- `src/main.js` – gesamte Viewer-Logik (kommentiert)
+- `src/print.js` – Drucken (nur Print Bridge)
 - `vendor/occt/` – OpenCascade als WebAssembly (occt-import-js, LGPL) für STEP/IGES
-- `sw.js` – Service Worker (offline + Teilen-Ziel)
+- `sw.js` – Service Worker (offline + Teilen-Ziel), eigener Cache-Präfix pro App
 - `manifest.webmanifest`, `icons/` – App-Installation
 
 ## Ändern & bauen
 ```
 npm install
-./build.sh          # erzeugt app.js
+./build.sh                                  # STL Viewer -> app.js
+./publish-print-bridge.sh ../print-bridge   # Print Bridge -> Nachbar-Repo
 ```
-Nach Änderungen in `sw.js` die Konstante `VERSION` hochzählen, damit das Handy die neue Version lädt.
+Nach Änderungen in `sw.js` die Versionsnummer (`-v4` …) hochzählen; die Print-Bridge-Version setzt das Skript selbst.

@@ -19,6 +19,14 @@ import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
+import { initPrint } from './print.js';     // only kept in the Print Bridge build
+
+// __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
+// With false, esbuild drops the printing code completely.
+const APP_NAME = __PRINT__ ? 'Print Bridge' : 'STL Viewer';
+const SHARE_CACHE = __PRINT__ ? 'printbridge-shared' : 'stlviewer-shared';
+let printApi = null;                         // set in the Print Bridge build
+const modelChanged = () => printApi?.invalidate();   // slice results get stale
 
 // Must be set BEFORE cameras/lights/controls are created: makes Z the "up" axis.
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -363,6 +371,7 @@ function placeModel() {
   content.position.set(printer.x / 2 - ctr.x, printer.y / 2 - ctr.y, -box.min.z);
   content.updateMatrixWorld(true);
   clearMeasure();
+  modelChanged();
   setCut(null);          // reset section when the model moves
   updateColors();        // overhangs depend on the orientation
   updateDims();
@@ -553,6 +562,7 @@ function setPartVisible(p, on, refresh = true) {
   if (refresh) afterVisibilityChange();
 }
 function afterVisibilityChange() {
+  modelChanged();
   updateWire();
   clearMeasure();
   updateColors();
@@ -666,7 +676,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     buildModel(list);
     currentFile = { name, size: blob.size, format: fmtName };
     $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? ` · ${parts.length} Teile` : ''}</small>`;
-    document.title = name + ' – STL Viewer';
+    document.title = `${name} – ${APP_NAME}`;
     $('#empty').style.display = 'none';
     $$('#bar button').forEach(b => (b.disabled = false));
     placeModel();
@@ -945,7 +955,22 @@ function updateInfo() {
 // =====================================================================
 //  UI wiring
 // =====================================================================
+if (__PRINT__) {
+  printApi = initPrint({
+    $, $$, toast, fmt, escapeHtml, closeSheets,
+    content: () => content,
+    visibleParts,
+    currentFile: () => currentFile,
+    // the printer chosen for slicing also defines the bed shown here
+    setPrinterBed: ({ name, x, y, z }) => {
+      printer = { id: 'slicer', name, x, y, z };
+      buildBed();
+      if (content) { placeModel(); setView('iso'); } else setView('iso');
+    },
+  });
+}
 const sheets = { bView: '#sheetView', bCheck: '#sheetCheck', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent' };
+if (__PRINT__) sheets.bPrint = '#sheetPrint';
 function closeSheets() {
   $$('.sheet').forEach(s => s.classList.remove('open'));
   Object.keys(sheets).forEach(id => $('#' + id).classList.remove('on'));
@@ -962,6 +987,7 @@ for (const [btn, sel] of Object.entries(sheets)) {
       if (btn === 'bOpen') refreshRecent();
       if (btn === 'bInfo') updateInfo();
       if (btn === 'bCut' && cutZ == null && content) setCut(modelBox().max.z);
+      if (btn === 'bPrint') printApi.open();
     }
   };
 }
@@ -1093,6 +1119,8 @@ function escapeHtml(s) {
 // =====================================================================
 //  Start-up
 // =====================================================================
+$$('.appname').forEach(e => (e.textContent = APP_NAME));
+document.title = APP_NAME;
 buildBed();
 resize();
 setView('iso');
@@ -1107,7 +1135,7 @@ refreshRecent();
   if (params.has('shared')) {
     history.replaceState(null, '', location.pathname); // clean URL
     try {
-      const cache = await caches.open('stlviewer-shared');
+      const cache = await caches.open(SHARE_CACHE);
       const res = await cache.match('shared-file');
       if (res) {
         const name = decodeURIComponent(res.headers.get('X-File-Name') || 'geteilt.stl');
