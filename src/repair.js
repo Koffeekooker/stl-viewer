@@ -21,10 +21,12 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 const KEYBASE = 2 ** 26;   // edge key = low * KEYBASE + high (safe below 2^53)
 const edgeKey = (a, b) => (a < b ? a * KEYBASE + b : b * KEYBASE + a);
 
-export function repairMesh(positions) {
+/** onStep(step, total) is called before each of the 5 steps (for a progress bar). */
+export function repairMesh(positions, onStep = () => {}) {
   const report = { removed: 0, separated: 0, flipped: 0, holes: 0, holesLeft: 0 };
 
   // ---------- 1. weld ----------
+  onStep(1, 5);
   const g0 = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
   const merged = mergeVertices(g0, 1e-4);
   const P = Array.from(merged.attributes.position.array);   // grows when we add corners
@@ -39,6 +41,7 @@ export function repairMesh(positions) {
   };
 
   // ---------- 2. degenerate + duplicate triangles ----------
+  onStep(2, 5);
   let T = [];                            // triangles as [a, b, c]
   const seen = new Set();
   for (let i = 0; i < src.length; i += 3) {
@@ -72,6 +75,7 @@ export function repairMesh(positions) {
   };
 
   // ---------- 3. separate bodies touching along non-manifold edges ----------
+  onStep(3, 5);
   let E = buildEdges();
   const nmVerts = new Set();
   let nmBefore = 0;
@@ -131,6 +135,7 @@ export function repairMesh(positions) {
   }
 
   // ---------- 4. consistent orientation ----------
+  onStep(4, 5);
   const dirOf = (t, a, b) => {           // +1 if t runs a->b, -1 if b->a
     for (let k = 0; k < 3; k++) {
       if (t[k] === a && t[(k + 1) % 3] === b) return 1;
@@ -178,6 +183,7 @@ export function repairMesh(positions) {
   }
 
   // ---------- 5. close holes ----------
+  onStep(5, 5);
   // A boundary edge a->b (used by one triangle only) belongs to a hole whose
   // rim runs b->a. Following these reversed edges gives closed loops.
   const out = new Map();                 // vertex -> list of next rim vertices

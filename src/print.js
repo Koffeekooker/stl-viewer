@@ -21,7 +21,7 @@
 import { ICONS } from './icons.js';
 
 export function initPrint(ctx) {
-  const { $, $$, toast, fmt, escapeHtml, t } = ctx;
+  const { $, $$, toast, fmt, escapeHtml, t, busy } = ctx;
 
   // ---------- UI: bar button + bottom sheet ----------
   const btn = document.createElement('button');
@@ -185,9 +185,9 @@ export function initPrint(ctx) {
       ['infill', '#slInfill'], ['walls', '#slWalls']]) fd.append(k, $(sel).value);
     fd.append('supports', opts.supports);
     fd.append('brim', opts.brim);
-    const busy = $('#busy'), t0 = Date.now();
-    busy.style.display = 'grid';
-    const tick = setInterval(() => { busy.textContent = t('Slicen auf dem Mac … {s} s', { s: Math.round((Date.now() - t0) / 1000) }); }, 500);
+    const t0 = Date.now();
+    await busy.show(t('Slicen auf dem Mac … {s} s', { s: 0 }));
+    const tick = setInterval(() => busy.set(t('Slicen auf dem Mac … {s} s', { s: Math.round((Date.now() - t0) / 1000) })), 500);
     try {
       const r = lastJob = await (await api('/api/slice', { method: 'POST', body: fd })).json();
       $('#slResTable').innerHTML = [
@@ -202,7 +202,7 @@ export function initPrint(ctx) {
       toast(t('Slicen fehlgeschlagen: {e}', { e: e.message.split('\n')[0] }));
     } finally {
       clearInterval(tick);
-      busy.style.display = 'none'; busy.textContent = t('Lade Modell …');
+      busy.hide();
     }
   };
 

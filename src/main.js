@@ -156,6 +156,41 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 const fmt = (x, d = 1) => x.toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d });
 
 // =====================================================================
+//  Progress card ("busy") and a small question dialog
+// =====================================================================
+// Wait until the browser has really painted (two animation frames) –
+// otherwise a heavy job that starts right away blocks the overlay.
+const nextPaint = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+const busy = {
+  /** Show the card; frac (0..1) shows a progress bar, null = spinner only. */
+  async show(text, frac = null) { busy.set(text, frac); $('#busy').classList.add('show'); await nextPaint(); },
+  set(text, frac = null) {
+    if (text != null) $('#busyText').textContent = text;
+    $('#busy .bar').classList.toggle('on', frac != null);
+    if (frac != null) $('#busyBar').style.width = `${Math.round(frac * 100)}%`;
+  },
+  hide() { $('#busy').classList.remove('show'); },
+};
+
+/** Ask a question with buttons; resolves with the id of the chosen button. */
+function ask(title, text, buttons) {
+  return new Promise(resolve => {
+    $('#dlgTitle').textContent = title;
+    $('#dlgText').textContent = text;
+    const row = $('#dlgButtons');
+    row.innerHTML = '';
+    for (const { id, label, main } of buttons) {
+      const b = document.createElement('button');
+      b.className = 'chip' + (main ? ' on' : '');
+      b.textContent = label;
+      b.onclick = () => { $('#dialog').classList.remove('show'); resolve(id); };
+      row.appendChild(b);
+    }
+    $('#dialog').classList.add('show');
+  });
+}
+
+// =====================================================================
 //  Colour scheme: "system" (follows the phone), "dark" or "light".
 //  CSS does the page (see :root[data-theme=light] in index.html); the
 //  3D scene gets its colours from SCENE_COLORS.
@@ -656,13 +691,12 @@ async function computeThickness() {
   if (!todo.length) return;
   const total = todo.reduce((s, p) => s + p.stats.tris, 0);
   let done = 0;
-  const busy = $('#busy');
-  busy.style.display = 'grid';
+  await busy.show(t('Wandstärken: Suchbaum …'), 0);
   const ray = new THREE.Ray(), eps = 1e-3;
   try {
     for (const p of todo) {
-      busy.textContent = t('Wandstärken: Suchbaum …');
-      await new Promise(r => setTimeout(r, 20));
+      busy.set(t('Wandstärken: Suchbaum …'), done / total);
+      await nextPaint();
       const bvh = new MeshBVH(p.geom);
       const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
       const n = pos.length / 9;
@@ -681,7 +715,7 @@ async function computeThickness() {
         thick[tri] = hit ? hit.distance + eps : Infinity;   // Infinity = open mesh, ray escaped
         // every ~60 ms give the browser a chance to repaint the progress
         if ((tri & 1023) === 0 && performance.now() - lastPaint > 60) {
-          busy.textContent = t('Wandstärken prüfen … {p} %', { p: Math.round((done + tri) / total * 100) });
+          busy.set(t('Wandstärken prüfen … {p} %', { p: Math.round((done + tri) / total * 100) }), (done + tri) / total);
           await new Promise(r => setTimeout(r, 0));
           lastPaint = performance.now();
         }
@@ -690,8 +724,7 @@ async function computeThickness() {
       done += n;
     }
   } finally {
-    busy.style.display = 'none';
-    busy.textContent = t('Lade Modell …');
+    busy.hide();
   }
 }
 
@@ -740,13 +773,15 @@ async function repairModel() {
   const todo = parts.filter(p => hasMeshErrors(p.stats));
   if (!todo.length) { toast(t('Keine Fehler gefunden – nichts zu reparieren.')); return; }
   if (todo.some(p => p.stats.tris > 1_500_000)) { toast(t('Modell zu groß für die Reparatur am Handy.')); return; }
-  $('#busy').textContent = t('Repariere Mesh …');
-  $('#busy').style.display = 'grid';
-  await new Promise(r => setTimeout(r, 30));
+  const STEPS = ['Punkte verschweißen …', 'Müll-Dreiecke entfernen …', 'Körper trennen …', 'Flächen ausrichten …', 'Löcher schließen …'];
+  await busy.show(t('Repariere Mesh …'), 0);
   const sum = { removed: 0, separated: 0, flipped: 0, holes: 0, holesLeft: 0 };
   try {
-    for (const p of todo) {
-      const { positions, report } = repairMesh(p.geom.attributes.position.array);
+    for (const [n, p] of todo.entries()) {
+      const { positions, report } = await repairInWorker(p.geom.attributes.position.array, (step, total) => {
+        const label = todo.length > 1 ? `${t(STEPS[step - 1])} (${n + 1}/${todo.length})` : t(STEPS[step - 1]);
+        busy.set(label, (n + (step - 1) / total) / todo.length);
+      });
       for (const k in sum) sum[k] += report[k];
       replaceGeometry(p, positions);
     }
@@ -755,8 +790,9 @@ async function repairModel() {
     toast(t('Reparatur fehlgeschlagen: {e}', { e: e.message }));
     return;
   } finally {
-    $('#busy').style.display = 'none'; $('#busy').textContent = t('Lade Modell …');
+    busy.hide();
   }
+  markDirty();
   currentFile.repaired = true;
   repairTried = true;
   const done = [
@@ -774,6 +810,24 @@ async function repairModel() {
   updateMeshBanner();
   toast(t('Repariert: {s}', { s: done.join(', ') || '–' }) + ' – ' +
         (left ? t('noch übrig: {s}', { s: meshSummary(parts).slice(2) }) : t('keine Fehler mehr.')), 7000);
+}
+
+/** Run repair.js in a Web Worker (repair-worker.js) so the screen stays
+ *  alive. Falls back to the main thread if workers are not available. */
+function repairInWorker(positions, onStep) {
+  const copy = new Float32Array(positions);           // the original stays with the part
+  if (typeof Worker === 'undefined') return Promise.resolve(repairMesh(copy, onStep));
+  return new Promise((resolve, reject) => {
+    const w = new Worker('repair-worker.js');
+    w.onmessage = e => {
+      const d = e.data;
+      if (d.step) onStep(d.step, d.total);
+      else if (d.done) { w.terminate(); resolve(d); }
+      else if (d.error) { w.terminate(); reject(new Error(d.error)); }
+    };
+    w.onerror = e => { w.terminate(); reject(new Error(e.message || 'Worker')); };
+    w.postMessage({ positions: copy }, [copy.buffer]);
+  });
 }
 
 /** Put new triangles into a part (keeps colour, visibility, position). */
@@ -929,8 +983,8 @@ function cadToGroup(result) {
 }
 
 async function loadFile(blob, name, { remember = true } = {}) {
-  $('#busy').style.display = 'grid';
-  await new Promise(r => setTimeout(r, 30)); // let the "loading" overlay paint first
+  if (!(await confirmDiscard())) return;               // unsaved changes? ask first
+  await busy.show(t('Lade Modell …'));
   try {
     const buf = await blob.arrayBuffer();
     const fmtName = detectFormat(name, buf);
@@ -943,7 +997,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     } else if (fmtName === 'obj') {
       list = collectParts(new OBJLoader().parse(new TextDecoder().decode(buf)));
     } else {
-      $('#busy').textContent = t('{f} wird umgerechnet …', { f: fmtName.toUpperCase() });
+      busy.set(t('{f} wird umgerechnet …', { f: fmtName.toUpperCase() }));
       list = collectParts(cadToGroup(await readCad(buf, fmtName)));
     }
     if (!list.length) throw new Error(t('Keine Geometrie in der Datei gefunden.'));
@@ -965,6 +1019,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     setErrors(bad);
     updateMeshInfo();
     undoStack.length = 0; $('#btnUndo').disabled = true;
+    dirty = false;
     bannerHidden = false; repairTried = false;
     updateMeshBanner();
     updateActive();
@@ -980,8 +1035,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     console.error(err);
     toast(t('Fehler: {e}', { e: err.message || err }));
   } finally {
-    $('#busy').style.display = 'none';
-    $('#busy').textContent = t('Lade Modell …');
+    busy.hide();
   }
 }
 
@@ -1121,6 +1175,7 @@ function exportVisibleSTL() {
 function rotateModel(q) {
   if (!content) return;
   pushUndo();
+  markDirty();
   content.quaternion.premultiply(q);
   placeModel();
   setView('iso');
@@ -1354,7 +1409,7 @@ function updateInfo() {
 // =====================================================================
 if (__PRINT__) {
   printApi = initPrint({
-    $, $$, toast, fmt, escapeHtml, closeSheets, t,
+    $, $$, toast, fmt, escapeHtml, closeSheets, t, busy,
     content: () => content,
     visibleParts,
     exportSTL: exportVisibleSTL,
@@ -1532,9 +1587,7 @@ function updateOrientInfo() {
 
 async function bestOrientation() {
   if (!content) return;
-  $('#busy').textContent = t('Suche beste Lage …');
-  $('#busy').style.display = 'grid';
-  await new Promise(r => setTimeout(r, 30));
+  await busy.show(t('Suche beste Lage …'));
   try {
     const vis = visibleParts();
     const total = vis.reduce((s, p) => s + p.stats.tris, 0);
@@ -1565,12 +1618,12 @@ async function bestOrientation() {
       toast(t('Die aktuelle Lage ist schon die beste (Überhang {a} cm²).', { a: fmt(current.over / 100, 2) }));
       return;
     }
-    pushUndo();
+    pushUndo(); markDirty();
     content.quaternion.copy(best.q);
     placeModel(); setView('iso'); saveOrientation();
     toast(t('Beste Lage: Überhang {a} cm² (vorher {b} cm²)', { a: fmt(best.over / 100, 2), b: fmt(current.over / 100, 2) }), 5000);
   } finally {
-    $('#busy').style.display = 'none'; $('#busy').textContent = t('Lade Modell …');
+    busy.hide();
   }
 }
 $('#btnBest').onclick = bestOrientation;
@@ -1582,7 +1635,28 @@ function exportName() {
   const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
   return `${base}${currentFile?.repaired ? '_repariert' : '_ausgerichtet'}.stl`;
 }
+// ---------------------------------------------------------------------
+//  Unsaved changes: repaired or re-oriented models are "dirty" until saved
+//  or shared. Before another file replaces them, the app asks.
+// ---------------------------------------------------------------------
+let dirty = false;
+function markDirty() { if (content) dirty = true; }
+async function confirmDiscard() {
+  if (!dirty || !content) return true;
+  const what = currentFile?.repaired ? t('repariert und/oder neu ausgerichtet') : t('neu ausgerichtet');
+  const choice = await ask(t('Änderungen speichern?'),
+    t('„{f}“ wurde {w}. Als STL speichern, bevor das neue Modell geladen wird?', { f: currentFile?.name || '', w: what }),
+    [{ id: 'cancel', label: t('Abbrechen') }, { id: 'discard', label: t('Verwerfen') }, { id: 'save', label: t('Speichern'), main: true }]);
+  if (choice === 'cancel') return false;
+  if (choice === 'save') downloadSTL();
+  dirty = false;
+  return true;
+}
+// closing the app / tab with unsaved changes: browser asks (where supported)
+window.addEventListener('beforeunload', e => { if (dirty && content) { e.preventDefault(); e.returnValue = ''; } });
+
 function downloadSTL() {
+  dirty = false;
   const a = Object.assign(document.createElement('a'),
     { href: URL.createObjectURL(exportVisibleSTL()), download: exportName() });
   a.click();
@@ -1592,7 +1666,7 @@ $('#btnShare').onclick = async () => {
   if (!content) return;
   const file = new File([exportVisibleSTL()], exportName(), { type: 'model/stl' });
   if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: file.name }); }
+    try { await navigator.share({ files: [file], title: file.name }); dirty = false; }
     catch (e) { if (e.name !== 'AbortError') toast(t('Teilen fehlgeschlagen: {e}', { e: e.message })); }
   } else {
     // Chrome on Android only shares images, PDFs, text … – not STL files
@@ -1654,7 +1728,7 @@ $('#btnLayFlat').onclick = () => {
 };
 $('#btnResetRot').onclick = () => {
   if (!content) return;
-  pushUndo();
+  pushUndo(); markDirty();
   content.quaternion.identity(); placeModel(); setView('iso'); saveOrientation();
 };
 $('#btnSaveStl').onclick = () => {

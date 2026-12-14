@@ -8,7 +8,7 @@ T="${1:-../print-bridge}"
 [ -d "$T/server" ] || { echo "$T is not the print-bridge repository"; exit 1; }
 
 ./build.sh print "$T/app.js"
-cp index.html "$T/index.html"
+cp index.html repair-worker.js "$T/"
 mkdir -p "$T/vendor" && cp -r vendor/occt "$T/vendor/"
 
 # Service worker: own cache prefix, version = hash of the app files
