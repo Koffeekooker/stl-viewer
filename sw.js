@@ -4,7 +4,7 @@
 // =====================================================================
 
 // Bump this whenever app files change, so phones fetch the new version.
-const VERSION = 'stlviewer-v2';
+const VERSION = 'stlviewer-v3';
 const APP_FILES = ['./', './index.html', './app.js', './manifest.webmanifest',
                    './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
                    // OpenCascade for STEP/IGES (7.6 MB, cached once so it also works offline)

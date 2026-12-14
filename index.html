@@ -84,6 +84,15 @@
     #recentList li .n small { display: block; color: var(--muted); }
     #recentList li button { background: none; border: 0; color: var(--muted); font-size: 18px; padding: 4px 8px; }
 
+    /* Print sheet */
+    input.txt { width: 100%; background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+      border-radius: 10px; padding: 10px; font: inherit; }
+    select.wide { width: 100%; }
+    .lbl { color: var(--muted); font-size: 13px; min-width: 52px; }
+    .big2 { flex: 1; padding: 12px; font-weight: 700; font-size: 16px; }
+    .chip.warn { border-color: var(--bad); color: var(--bad); }
+    #bar button span { font-size: 19px; }
+
     /* Parts list */
     #partsList { list-style: none; margin: 0; padding: 0; }
     #partsList li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
@@ -225,6 +234,44 @@
     </div>
   </div>
 
+  <!-- ===== Sheet: slice on the Mac and send to a printer ===== -->
+  <div class="sheet" id="sheetPrint">
+    <div id="printSetup" style="display:none">
+      <h3>Slicer auf dem Mac verbinden</h3>
+      <div class="row"><input class="txt" id="slUrl" placeholder="https://192.168.178.XX:8443" inputmode="url" autocomplete="off"></div>
+      <div class="row"><input class="txt" id="slToken" placeholder="Schlüssel aus config.toml" autocomplete="off"></div>
+      <div class="row"><button class="chip on" id="slConnect">Verbinden</button><button class="chip" id="slCancel">Abbrechen</button></div>
+      <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.</p>
+    </div>
+    <div id="printMain" style="display:none">
+      <h3>Drucken <button class="chip" id="slSettings" style="float:right;padding:4px 10px;font-size:13px">⚙ Verbindung</button></h3>
+      <div class="row"><select id="slPrinter" class="wide"></select></div>
+      <div class="row"><select id="slProcess" class="wide"></select></div>
+      <div class="row"><select id="slFilament" class="wide"></select></div>
+      <div class="row"><span class="lbl">Stützen</span>
+        <button class="chip" data-sup="profile">Profil</button><button class="chip" data-sup="off">Aus</button>
+        <button class="chip" data-sup="normal">Normal</button><button class="chip" data-sup="tree">Baum</button></div>
+      <div class="row"><span class="lbl">Brim</span>
+        <button class="chip" data-brim="profile">Profil</button><button class="chip" data-brim="off">Aus</button>
+        <button class="chip" data-brim="auto">Auto</button><button class="chip" data-brim="outer">Außen</button></div>
+      <div class="row"><span class="lbl">Infill</span>
+        <select id="slInfill"><option value="">Profil</option><option>10</option><option>15</option><option>20</option>
+          <option>25</option><option>30</option><option>40</option><option>50</option><option>100</option></select>
+        <span class="lbl" style="margin-left:8px">Wände</span>
+        <select id="slWalls"><option value="">Profil</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div>
+      <div class="row"><button class="chip on big2" id="slSlice">Slicen</button></div>
+      <div id="slResult" style="display:none">
+        <table class="kv" id="slResTable"></table>
+        <div class="row" style="margin-top:10px">
+          <button class="chip" id="slSend">Auf Drucker laden</button>
+          <button class="chip" id="slSendPrint">Laden &amp; drucken</button>
+          <button class="chip" id="slDownload">G-Code</button>
+        </div>
+      </div>
+      <p class="hint">Es wird das Modell so gesliced, wie es hier ausgerichtet ist (nur sichtbare Teile).</p>
+    </div>
+  </div>
+
   <div id="bar">
     <button id="bOpen"><span>📂</span>Dateien</button>
     <button id="bView" disabled><span>🧊</span>Ansicht</button>
@@ -232,6 +279,7 @@
     <button id="bInfo" disabled><span>📏</span>Info</button>
     <button id="bCut" disabled><span>✂️</span>Schnitt</button>
     <button id="bMeasure" disabled><span>📐</span>Messen</button>
+    <button id="bPrint" disabled><span>🖨️</span>Drucken</button>
   </div>
 
   <div id="toast"></div>
