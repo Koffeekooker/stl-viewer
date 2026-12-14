@@ -19,6 +19,7 @@ export const I18N = {
     // --- top, empty screen, bottom bar ---
     'Einstellungen': 'Settings',
     'Modellfarbe': 'Model colour',
+    'Farbschema': 'Theme', 'System': 'System', 'Dunkel': 'Dark', 'Hell': 'Light',
     'Kamera': 'Camera',
     'Darstellung': 'Display',
     'Teilen …': 'Share …',

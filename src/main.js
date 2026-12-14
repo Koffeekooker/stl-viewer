@@ -22,6 +22,7 @@ import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wal
 import { initPrint } from './print.js';     // only kept in the Print Bridge build
 import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
 import { repairMesh } from './repair.js';
+import { ICONS } from './icons.js';
 
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
 // With false, esbuild drops the printing code completely.
@@ -90,13 +91,29 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 const fmt = (x, d = 1) => x.toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d });
 
 // =====================================================================
+//  Colour scheme: "system" (follows the phone), "dark" or "light".
+//  CSS does the page (see :root[data-theme=light] in index.html); the
+//  3D scene gets its colours from SCENE_COLORS.
+// =====================================================================
+const SCENE_COLORS = {
+  dark:  { clear: 0x14171c, plate: 0x20252d, fine: 0x2c333d, coarse: 0x3b4452, box: 0x3b4452, mark: 0x55606f },
+  light: { clear: 0xe6e2da, plate: 0xd7d2c7, fine: 0xc6c0b3, coarse: 0xaaa395, box: 0x9d9688, mark: 0x857e70 },
+};
+const prefersLight = matchMedia('(prefers-color-scheme: light)');
+const effectiveTheme = () => {
+  const th = settings.theme || 'system';
+  return th === 'system' ? (prefersLight.matches ? 'light' : 'dark') : th;
+};
+let sceneColors = SCENE_COLORS[effectiveTheme()];
+
+// =====================================================================
 //  Scene, cameras, renderer
 // =====================================================================
 const container = $('#view');
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // cap at 2x to save battery
 renderer.localClippingEnabled = true;                          // needed for the section cut
-renderer.setClearColor(0x14171c);
+renderer.setClearColor(0x14171c);   // replaced by applyTheme() below
 container.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -195,7 +212,7 @@ function buildBed() {
   // Bed surface, a hair below z=0 so it never z-fights with the model's bottom
   const plate = new THREE.Mesh(
     new THREE.PlaneGeometry(W, D),
-    new THREE.MeshBasicMaterial({ color: 0x20252d })
+    new THREE.MeshBasicMaterial({ color: sceneColors.plate })
   );
   plate.position.set(W / 2, D / 2, -0.05);
   bedGroup.add(plate);
@@ -209,12 +226,12 @@ function buildBed() {
     g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
     return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color }));
   };
-  bedGroup.add(lines(fine, 0x2c333d), lines(coarse, 0x3b4452));
+  bedGroup.add(lines(fine, sceneColors.fine), lines(coarse, sceneColors.coarse));
 
   // Small marker at the front edge (-Y side) so you know where "front" is
   const tri = new THREE.Mesh(
     new THREE.CircleGeometry(Math.min(W, D) * 0.03, 3),
-    new THREE.MeshBasicMaterial({ color: 0x55606f })
+    new THREE.MeshBasicMaterial({ color: sceneColors.mark })
   );
   tri.rotation.z = -Math.PI / 2; // point towards the viewer standing in front
   tri.position.set(W / 2, -Math.min(W, D) * 0.05, 0);
@@ -223,7 +240,7 @@ function buildBed() {
   // Build-volume outline
   volumeBox = new THREE.LineSegments(
     new THREE.EdgesGeometry(new THREE.BoxGeometry(W, D, H)),
-    new THREE.LineBasicMaterial({ color: 0x3b4452, transparent: true, opacity: 0.6 })
+    new THREE.LineBasicMaterial({ color: sceneColors.box, transparent: true, opacity: 0.6 })
   );
   volumeBox.position.set(W / 2, D / 2, H / 2);
   bedGroup.add(volumeBox);
@@ -1234,7 +1251,8 @@ function updateDims() {
     `<span class="fit ${fits || fitsRot ? 'ok' : 'bad'}">${t(fits ? '✓ passt für {p}' : fitsRot ? '✓ passt um 90° gedreht für {p}' : '✗ zu groß für {p}', { p: printer.name })}</span>` +
     (parts.some(p => p.visible && hasMeshErrors(p.stats)) ? `<br><span class="fit bad">${t('⚠ Mesh-Fehler – siehe „Prüfen“')}</span>` : '');
   el.style.display = 'block';
-  volumeBox.material.color.set(fits || fitsRot ? 0x3b4452 : 0xff5a5a);
+  if (typeof placeActiveBar === 'function') placeActiveBar();
+  volumeBox.material.color.set(fits || fitsRot ? sceneColors.box : 0xff5a5a);
 }
 
 function updateInfo() {
@@ -1343,6 +1361,12 @@ function updateViewOffset() {
 // ---------------------------------------------------------------------
 //  Active-mode chips (top right): everything that is switched on, one tap = off
 // ---------------------------------------------------------------------
+/** The chips sit in their own row right below the dimensions badge. */
+function placeActiveBar() {
+  const d = $('#dims');
+  const below = d.style.display === 'none' ? 62 : d.getBoundingClientRect().bottom + 6;
+  $('#activeBar').style.top = `${below}px`;
+}
 function updateActive() {
   const items = [];
   if (content) {
@@ -1354,6 +1378,7 @@ function updateActive() {
     if (tapMode === 'flat') items.push([t('Fläche aufs Bett'), () => setTapMode(null)]);
   }
   const bar = $('#activeBar');
+  placeActiveBar();
   bar.innerHTML = '';
   for (const [label, off] of items) {
     const b = document.createElement('button');
@@ -1668,6 +1693,29 @@ function escapeHtml(s) {
 //  Start-up
 // =====================================================================
 $$('.appname').forEach(e => (e.textContent = APP_NAME));
+$$('[data-icon]').forEach(e => (e.innerHTML = ICONS[e.dataset.icon] || ''));
+
+// colour scheme
+function applyTheme() {
+  const th = effectiveTheme();
+  document.documentElement.dataset.theme = th;
+  sceneColors = SCENE_COLORS[th];
+  renderer.setClearColor(sceneColors.clear);
+  $('meta[name="theme-color"]').setAttribute('content', th === 'light' ? '#efece5' : '#14171c');
+  $$('[data-themesel]').forEach(b => b.classList.toggle('on', b.dataset.themesel === (settings.theme || 'system')));
+  buildBed();
+  if (content) updateDims();
+  requestRender();
+}
+$$('[data-themesel]').forEach(b => (b.onclick = () => { settings.theme = b.dataset.themesel; saveSettings(); applyTheme(); }));
+prefersLight.addEventListener('change', () => { if ((settings.theme || 'system') === 'system') applyTheme(); });
+applyTheme();
+
+// splash screen: app icon, name and version for a moment (tap = away)
+$('#splashVer').textContent = `${t('Version')} ${__VERSION__}`;
+const hideSplash = () => $('#splash').classList.add('hide');
+setTimeout(hideSplash, 1400);
+$('#splash').onclick = hideSplash;
 startTranslating();                        // fixed texts in the page -> chosen language
 $('#langSel').value = savedLang();
 $('#btnUndo').disabled = true;

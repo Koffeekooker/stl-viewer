@@ -18,6 +18,8 @@
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
  * Returns { open, invalidate }.
  */
+import { ICONS } from './icons.js';
+
 export function initPrint(ctx) {
   const { $, $$, toast, fmt, escapeHtml, t } = ctx;
 
@@ -25,7 +27,7 @@ export function initPrint(ctx) {
   const btn = document.createElement('button');
   btn.id = 'bPrint';
   btn.disabled = true;
-  btn.innerHTML = '<span>🖨️</span>Drucken';
+  btn.innerHTML = `<span class="ic">${ICONS.print}</span>Drucken`;
   $('#bar').appendChild(btn);
 
   document.body.insertAdjacentHTML('beforeend', `
