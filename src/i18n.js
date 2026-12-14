@@ -25,6 +25,10 @@ export const I18N = {
     'Gespeichert und geteilt wird das Modell so, wie es hier liegt – ausgerichtet, repariert, nur sichtbare Teile. Die Originaldatei bleibt unverändert.':
       'The model is saved and shared as it is shown here – oriented, repaired, visible parts only. The original file stays unchanged.',
     'Beste Lage': 'Best orientation',
+    'Überhangfläche: {a} cm² (ab {w}°)': 'Overhang area: {a} cm² (from {w}°)',
+    'Überhang ab': 'Overhang from',
+    'Gezählt werden Flächen, die flacher als der eingestellte Winkel (von der Senkrechten) nach unten zeigen – dieselbe Grenze wie unter Prüfen → Überhang. Flächen auf dem Bett zählen nicht. „Beste Lage“ sucht die Lage mit der kleinsten Überhangfläche. „Fläche aufs Bett“: Drahtgitter erscheint, dann die Fläche antippen. Die Lage wird pro Datei gemerkt.':
+      'Counted are downward faces flatter than the set angle (from vertical) – the same limit as under Check → Overhang. Faces on the bed don’t count. “Best orientation” finds the position with the least overhang area. “Face on bed”: a wireframe appears, then tap the face. The orientation is remembered per file.',
     '↶ Rückgängig': '↶ Undo',
     'Lage zurücksetzen': 'Reset orientation',
     '„Beste Lage“ sucht die Lage mit der kleinsten Überhangfläche (Grenze wie unter Prüfen → Überhang). „Fläche aufs Bett“: Drahtgitter erscheint, dann die Fläche antippen. Die Lage wird pro Datei gemerkt.':

@@ -463,6 +463,7 @@ function placeModel() {
   content.updateMatrixWorld(true);
   clearMeasure();
   modelChanged();
+  updateOrientInfo();
   setCut(null);          // reset section when the model moves
   updateColors();        // overhangs depend on the orientation
   updateDims();
@@ -750,6 +751,7 @@ function setPartVisible(p, on, refresh = true) {
 }
 function afterVisibilityChange() {
   modelChanged();
+  updateOrientInfo();
   updateMeshInfo();
   updateWire();
   clearMeasure();
@@ -1048,7 +1050,7 @@ function layFlat(hit) {
   const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   setTapMode(null);
   rotateModel(new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1)));
-  toast(t('Fläche liegt auf dem Bett'));
+  toast(t('Fläche liegt auf dem Bett') + ' · ' + $('#orientOver').textContent);
 }
 
 // =====================================================================
@@ -1398,6 +1400,46 @@ $('#btnUndo').onclick = () => {
 //  bottom face and take the one with the least overhang area (same limit
 //  as the overhang check). Ties: more contact with the bed wins.
 // ---------------------------------------------------------------------
+/** Overhang area (mm²) of the visible parts for orientation q, with the
+ *  limit angle from the settings. Faces lying on the bed don't count.
+ *  step > 1 samples every n-th triangle (very large meshes).
+ *  value = what "Beste Lage" minimises (overhang, ties: more bed contact). */
+function overhangScore(q, step = 1, vis = visibleParts()) {
+  const sinL = Math.sin(THREE.MathUtils.degToRad(settings.overAngle));
+  const e = new THREE.Matrix4().makeRotationFromQuaternion(q).elements;
+  const zr = (x, y, z) => e[2] * x + e[6] * y + e[10] * z;   // rotated z only
+  let minZ = Infinity;
+  for (const p of vis) {
+    const pos = p.geom.attributes.position.array;
+    for (let i = 0; i < pos.length; i += 3) minZ = Math.min(minZ, zr(pos[i], pos[i + 1], pos[i + 2]));
+  }
+  let over = 0, bed = 0;
+  for (const p of vis) {
+    const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
+    for (let i = 0; i < pos.length; i += 9 * step) {
+      const nz = zr(nor[i], nor[i + 1], nor[i + 2]);
+      if (nz >= -sinL) continue;                       // not an overhang
+      const onBed = zr(pos[i], pos[i + 1], pos[i + 2]) - minZ < 0.05 &&
+                    zr(pos[i + 3], pos[i + 4], pos[i + 5]) - minZ < 0.05 &&
+                    zr(pos[i + 6], pos[i + 7], pos[i + 8]) - minZ < 0.05;
+      if (onBed) bed += triArea(pos, i); else over += triArea(pos, i);
+    }
+  }
+  return { over: over * step, value: over - 0.05 * bed };
+}
+
+/** Overhang of the current orientation, shown under "Ausrichten". */
+function currentOverhang() {
+  if (!content) return null;
+  const tris = visibleParts().reduce((s, p) => s + p.stats.tris, 0);
+  return overhangScore(content.quaternion, Math.max(1, Math.ceil(tris / 1_000_000))).over;
+}
+function updateOrientInfo() {
+  const a = currentOverhang();
+  $('#orientOver').textContent = a == null ? '' :
+    t('Überhangfläche: {a} cm² (ab {w}°)', { a: fmt(a / 100, 2), w: settings.overAngle });
+}
+
 async function bestOrientation() {
   if (!content) return;
   $('#busy').textContent = t('Suche beste Lage …');
@@ -1426,31 +1468,7 @@ async function bestOrientation() {
     const candidates = [content.quaternion.clone(), ...dirs.map(d => new THREE.Quaternion().setFromUnitVectors(d, down))];
 
     // 2) score every candidate
-    const sinL = Math.sin(THREE.MathUtils.degToRad(settings.overAngle));
-    const m = new THREE.Matrix4();
-    const score = q => {
-      m.makeRotationFromQuaternion(q);
-      const e = m.elements, zr = (x, y, z) => e[2] * x + e[6] * y + e[10] * z;   // rotated z only
-      let minZ = Infinity;
-      for (const p of vis) {
-        const pos = p.geom.attributes.position.array;
-        for (let i = 0; i < pos.length; i += 3) minZ = Math.min(minZ, zr(pos[i], pos[i + 1], pos[i + 2]));
-      }
-      let over = 0, bed = 0;
-      for (const p of vis) {
-        const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
-        for (let i = 0; i < pos.length; i += 9 * step) {
-          const nz = zr(nor[i], nor[i + 1], nor[i + 2]);
-          if (nz >= -sinL) continue;                       // not an overhang
-          const onBed = zr(pos[i], pos[i + 1], pos[i + 2]) - minZ < 0.05 &&
-                        zr(pos[i + 3], pos[i + 4], pos[i + 5]) - minZ < 0.05 &&
-                        zr(pos[i + 6], pos[i + 7], pos[i + 8]) - minZ < 0.05;
-          if (onBed) bed += triArea(pos, i); else over += triArea(pos, i);
-        }
-      }
-      return { over: over * step, value: over - 0.05 * bed };
-    };
-    const results = candidates.map(q => ({ q, ...score(q) }));
+    const results = candidates.map(q => ({ q, ...overhangScore(q, step, vis) }));
     const current = results[0];
     const best = results.reduce((a, b) => (b.value < a.value - 1e-6 ? b : a));
     if (best === current) {
@@ -1558,10 +1576,26 @@ $('#tglErrors').onclick = () => setErrors(!errorsOn);
 $('#btnRepair').onclick = repairModel;
 
 // Check sheet: overhangs
-const showOverAngle = () => { $('#overVal').textContent = `${settings.overAngle}°`; $('#overRange').value = settings.overAngle; };
+// The overhang limit is shared by "Prüfen → Überhang" and "Ausrichten"
+const showOverAngle = () => {
+  for (const id of ['#overVal', '#orientVal']) $(id).textContent = `${settings.overAngle}°`;
+  for (const id of ['#overRange', '#orientRange']) $(id).value = settings.overAngle;
+  $$('[data-over]').forEach(b => b.classList.toggle('on', +b.dataset.over === settings.overAngle));
+};
+function setOverAngle(v) {
+  settings.overAngle = v; saveSettings();
+  showOverAngle();
+  if (settings.overOn) updateColors();
+  updateOrientInfo();
+  updateActive();
+}
 $('#tglOver').onclick = () => setOver(!settings.overOn);
-$('#overRange').oninput = e => { settings.overAngle = +e.target.value; showOverAngle(); setOver(true); };
-$$('[data-over]').forEach(b => (b.onclick = () => { settings.overAngle = +b.dataset.over; showOverAngle(); setOver(true); }));
+// in "Prüfen" changing the angle also switches the colouring on
+$('#overRange').oninput = e => { setOverAngle(+e.target.value); setOver(true); };
+$$('#sheetCheck [data-over]').forEach(b => (b.onclick = () => { setOverAngle(+b.dataset.over); setOver(true); }));
+// in "Ausrichten" it only changes what is counted
+$('#orientRange').oninput = e => setOverAngle(+e.target.value);
+$$('#sheetOrient [data-over]').forEach(b => (b.onclick = () => setOverAngle(+b.dataset.over)));
 
 // Check sheet: thin walls
 const showThin = () => { $('#thinVal').textContent = `${fmt(settings.thinLimit, 2)} mm`; $('#thinRange').value = settings.thinLimit; };
