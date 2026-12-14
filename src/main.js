@@ -58,6 +58,8 @@ const MATERIALS = [
 const COL_OVER_START = new THREE.Color(1.0, 0.80, 0.05); // just past the limit: yellow
 const COL_OVER_END   = new THREE.Color(0.85, 0.05, 0.05); // nearly horizontal: red
 const COL_THIN       = new THREE.Color(0.10, 0.40, 1.00); // too thin: blue
+// mesh errors (index = triangle flag): hole red, non-manifold magenta, flipped yellow
+const COL_ERR = [null, new THREE.Color(1, 0.12, 0.12), new THREE.Color(1, 0.2, 0.95), new THREE.Color(1, 0.88, 0.1)];
 
 // ---------------------------------------------------------------------
 //  Persistent settings (localStorage). Wrapped in try/catch because
@@ -276,6 +278,7 @@ function disposeModel() {
     p.geom.boundsTree = null;
     p.geom.dispose();
     p.edges?.geometry.dispose();
+    p.errors.traverse(o => o.geometry?.dispose());
   }
   scene.remove(content);
   content = null; parts = [];
@@ -294,9 +297,11 @@ function buildModel(list) {
     const wire = new THREE.Mesh(geom, wireMat);
     wire.raycast = () => {};
     wire.visible = false;
-    content.add(front, back, wire);
-    return { name, geom, front, back, wire, edges: null, visible: true,
-             color: new THREE.Color(), stats: computeStats(geom), thick: null };
+    const stats = computeStats(geom);
+    const errors = makeErrorMarkers(stats);
+    content.add(front, back, wire, errors);
+    return { name, geom, front, back, wire, errors, edges: null, visible: true,
+             color: new THREE.Color(), stats, thick: null };
   });
   assignPartColors();
   scene.add(content);
@@ -317,39 +322,120 @@ function assignPartColors() {
   updateColors();
 }
 
-/** Volume, surface, triangle count and open-edge check for one part.
- *  Volume uses the "signed tetrahedron" trick: sum of p1·(p2×p3)/6. */
+/** Volume, surface, triangle count and mesh check for one part.
+ *  Volume uses the "signed tetrahedron" trick: sum of p1·(p2×p3)/6
+ *  (negative for a closed mesh whose faces point inwards).
+ *
+ *  Mesh check – in a clean, closed solid every edge belongs to exactly two
+ *  triangles, and these two run along the edge in opposite directions:
+ *    open edge     – only 1 triangle   -> hole in the surface
+ *    non-manifold  – 3 or more         -> faces touching in a "fan"
+ *    flipped       – 2, same direction -> one face is turned inside out
+ *    degenerate    – triangle without area (slicers may choke on them)
+ *  The problem edges are returned as line segments so they can be drawn. */
 function computeStats(g) {
-  let vol = 0, area = 0, tris = 0;
+  let vol = 0, area = 0, tris = 0, degenerate = 0;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   const ab = new THREE.Vector3(), ac = new THREE.Vector3();
   const p = g.attributes.position.array;
+  const degPts = [];
   for (let i = 0; i < p.length; i += 9) {
     a.set(p[i], p[i + 1], p[i + 2]); b.set(p[i + 3], p[i + 4], p[i + 5]); c.set(p[i + 6], p[i + 7], p[i + 8]);
     vol += a.dot(ab.copy(b).cross(c)) / 6;
-    area += ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2;
+    const ar = ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2;
+    area += ar;
+    if (ar < 1e-8) {
+      degenerate++;
+      degPts.push((a.x + b.x + c.x) / 3, (a.y + b.y + c.y) / 3, (a.z + b.z + c.z) / 3);
+    }
     tris++;
   }
-  // Open / non-manifold edges: in a closed solid every edge belongs to exactly 2 triangles.
+  const res = { vol: Math.abs(vol), inverted: false, area, tris, degenerate,
+                openEdges: null, badEdges: null, flipped: null, err: null };
   // Skipped for huge meshes because it costs memory and time.
-  let openEdges = null, badEdges = null;
-  if (tris <= 1_500_000) {
-    openEdges = 0; badEdges = 0;
-    const m = mergeVertices(new THREE.BufferGeometry().setAttribute('position', g.attributes.position), 1e-4);
-    const idx = m.index.array, n = m.attributes.position.count;
-    const count = new Map();
-    for (let i = 0; i < idx.length; i += 3) {
-      for (let k = 0; k < 3; k++) {
-        const u = idx[i + k], v = idx[i + (k + 1) % 3];
-        const key = u < v ? u * n + v : v * n + u;
-        count.set(key, (count.get(key) || 0) + 1);
-      }
+  if (tris > 1_500_000) return res;
+
+  const m = mergeVertices(new THREE.BufferGeometry().setAttribute('position', g.attributes.position), 1e-4);
+  const idx = m.index.array, n = m.attributes.position.count, pos = m.attributes.position.array;
+  // per undirected edge: how many triangles use it, and the sum of their
+  // directions (+1 = low->high vertex index, -1 = high->low)
+  const count = new Map(), dir = new Map();
+  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
+  const skip = new Uint8Array(tris);           // triangles without area
+  for (let i = 0; i < idx.length; i += 3) {
+    // triangles without area are reported separately, not as holes
+    const i0 = idx[i] * 3, i1 = idx[i + 1] * 3, i2 = idx[i + 2] * 3;
+    e1.set(pos[i1] - pos[i0], pos[i1 + 1] - pos[i0 + 1], pos[i1 + 2] - pos[i0 + 2]);
+    e2.set(pos[i2] - pos[i0], pos[i2 + 1] - pos[i0 + 1], pos[i2 + 2] - pos[i0 + 2]);
+    if (e1.cross(e2).lengthSq() < 4e-16) { skip[i / 3] = 1; continue; }
+    for (let k = 0; k < 3; k++) {
+      const u = idx[i + k], v = idx[i + (k + 1) % 3];
+      const key = u < v ? u * n + v : v * n + u;
+      count.set(key, (count.get(key) || 0) + 1);
+      dir.set(key, (dir.get(key) || 0) + (u < v ? 1 : -1));
     }
-    for (const cnt of count.values()) { if (cnt === 1) openEdges++; else if (cnt > 2) badEdges++; }
-    m.dispose();
   }
-  return { vol: Math.abs(vol), area, tris, openEdges, badEdges };
+  // flag every triangle that touches a problem edge, so it can be coloured
+  // (index = triangle number in the original, unmerged geometry)
+  const triFlag = new Uint8Array(tris);       // 0 ok, 1 hole, 2 non-manifold, 3 flipped
+  const rank = [0, 3, 2, 1];                   // which flag wins if several apply
+  for (let i = 0; i < idx.length; i += 3) {
+    if (skip[i / 3]) continue;
+    for (let k = 0; k < 3; k++) {
+      const u = idx[i + k], v = idx[i + (k + 1) % 3];
+      if (u === v) continue;
+      const key = u < v ? u * n + v : v * n + u;
+      const cnt = count.get(key);
+      const f = cnt === 1 ? 1 : cnt > 2 ? 2 : cnt === 2 && dir.get(key) !== 0 ? 3 : 0;
+      if (f && rank[f] > rank[triFlag[i / 3]]) triFlag[i / 3] = f;
+    }
+  }
+  const open = [], bad = [], flip = [];
+  const seg = (arr, key) => {
+    const u = Math.floor(key / n), v = key - u * n;
+    arr.push(pos[u * 3], pos[u * 3 + 1], pos[u * 3 + 2], pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+  };
+  for (const [key, cnt] of count) {
+    if (cnt === 1) seg(open, key);
+    else if (cnt > 2) seg(bad, key);
+    else if (dir.get(key) !== 0) seg(flip, key);
+  }
+  m.dispose();
+  res.openEdges = open.length / 6;
+  res.badEdges = bad.length / 6;
+  res.flipped = flip.length / 6;
+  // all faces consistently pointing inwards: closed, but negative volume
+  res.inverted = vol < 0 && !res.openEdges && !res.badEdges && !res.flipped;
+  res.err = { open, bad, flip, deg: degPts };
+  res.triFlag = triFlag.some(f => f) ? triFlag : null;
+  return res;
 }
+
+/** Error markers for one part: red = holes, magenta = non-manifold,
+ *  yellow = flipped faces, cyan dots = degenerate triangles.
+ *  Drawn on top of everything so they are visible through the model. */
+const errMats = {
+  open: new THREE.LineBasicMaterial({ color: 0xff2d2d, depthTest: false, transparent: true }),
+  bad:  new THREE.LineBasicMaterial({ color: 0xff3df5, depthTest: false, transparent: true }),
+  flip: new THREE.LineBasicMaterial({ color: 0xffe11a, depthTest: false, transparent: true }),
+  deg:  new THREE.PointsMaterial({ color: 0x22e5ff, size: 7, sizeAttenuation: false, depthTest: false, transparent: true }),
+};
+function makeErrorMarkers(stats) {
+  const grp = new THREE.Group();
+  if (!stats.err) return grp;
+  for (const [k, arr] of Object.entries(stats.err)) {
+    if (!arr.length) continue;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+    const obj = k === 'deg' ? new THREE.Points(geo, errMats.deg) : new THREE.LineSegments(geo, errMats[k]);
+    obj.renderOrder = 20;
+    obj.raycast = () => {};
+    grp.add(obj);
+  }
+  stats.err = null;   // the arrays now live in the GPU buffers
+  return grp;
+}
+const hasMeshErrors = st => (st.openEdges || 0) + (st.badEdges || 0) + (st.flipped || 0) + st.degenerate > 0 || st.inverted;
 
 const visibleParts = () => parts.filter(p => p.visible);
 
@@ -440,6 +526,7 @@ function updateColors() {
           }
         }
       }
+      if (errorsOn && p.stats.triFlag?.[t]) col.copy(COL_ERR[p.stats.triFlag[t]]);
       if (thinOn && p.thick && p.visible) {
         const d = p.thick[t];
         if (d < settings.thinLimit) { col.copy(COL_THIN); thinArea += triArea(pos, i); }
@@ -534,6 +621,35 @@ function setOver(on) {
 }
 
 // =====================================================================
+//  Mesh errors: summary text, show/hide markers, warning after loading
+// =====================================================================
+let errorsOn = false;
+
+function meshSummary(list = visibleParts()) {
+  const sum = k => list.reduce((s, p) => s + (p.stats[k] || 0), 0);
+  const items = [
+    [sum('openEdges'), 'offene Kante (Loch)', 'offene Kanten (Löcher)'],
+    [sum('badEdges'), 'non-manifold Kante', 'non-manifold Kanten'],
+    [sum('flipped'), 'Kante an verdrehter Fläche', 'Kanten an verdrehten Flächen'],
+    [sum('degenerate'), 'Dreieck ohne Fläche', 'Dreiecke ohne Fläche'],
+  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n.toLocaleString('de-DE')} ${n === 1 ? one : many}`);
+  if (list.some(p => p.stats.inverted)) items.push('Flächen zeigen nach innen');
+  return items.length ? '⚠ ' + items.join(', ') : '✓ geschlossen, keine Fehler';
+}
+
+function setErrors(on) {
+  errorsOn = on;
+  for (const p of parts) p.errors.visible = on && p.visible;
+  $('#tglErrors').classList.toggle('on', on);
+  updateColors();
+}
+
+function updateMeshInfo() {
+  const unchecked = parts.some(p => p.stats.openEdges == null);
+  $('#meshInfo').textContent = !content ? '' : unchecked ? 'Sehr großes Modell – nicht geprüft.' : meshSummary();
+}
+
+// =====================================================================
 //  Parts list (only shown when the file has more than one part)
 // =====================================================================
 function renderPartsList() {
@@ -560,10 +676,12 @@ function setPartVisible(p, on, refresh = true) {
   p.visible = on;
   p.front.visible = p.back.visible = on;
   if (p.edges) p.edges.visible = on && settings.edges;
+  p.errors.visible = on && errorsOn;
   if (refresh) afterVisibilityChange();
 }
 function afterVisibilityChange() {
   modelChanged();
+  updateMeshInfo();
   updateWire();
   clearMeasure();
   updateColors();
@@ -675,6 +793,9 @@ async function loadFile(blob, name, { remember = true } = {}) {
 
     thinOn = false; $('#tglThin').classList.remove('on');
     buildModel(list);
+    // orientation saved for this file the last time it was open?
+    const saved = await findRecent(name, blob.size);
+    if (saved?.quat) content.quaternion.fromArray(saved.quat);
     currentFile = { name, size: blob.size, format: fmtName };
     $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? ` · ${parts.length} Teile` : ''}</small>`;
     document.title = `${name} – ${APP_NAME}`;
@@ -683,11 +804,16 @@ async function loadFile(blob, name, { remember = true } = {}) {
     placeModel();
     setView('iso');
     closeSheets();
-    if (fmtName === 'obj') toast('OBJ: Achsen ggf. mit „Ausrichten“ drehen');
+    const bad = parts.some(p => hasMeshErrors(p.stats));
+    setErrors(bad);
+    updateMeshInfo();
+    if (bad) toast('Achtung – Fehler im Mesh: ' + meshSummary(parts).slice(2) + '. Markiert, Details unter „Prüfen“.', 6000);
+    else if (saved?.quat && !content.quaternion.equals(new THREE.Quaternion())) toast('Gespeicherte Ausrichtung übernommen');
+    else if (fmtName === 'obj') toast('OBJ: Achsen ggf. mit „Ausrichten“ drehen');
     if (remember) {
       render(); // draw synchronously so we can grab a thumbnail from the canvas
       const thumb = makeThumbnail();
-      saveRecent(blob, name, thumb).then(refreshRecent);
+      saveRecent(blob, name, thumb, content.quaternion.toArray()).then(refreshRecent);
     }
   } catch (err) {
     console.error(err);
@@ -737,7 +863,23 @@ async function tx(mode, fn) {
 }
 const allRecent = () => tx('readonly', s => s.getAll());
 
-async function saveRecent(blob, name, thumb) {
+async function findRecent(name, size) {
+  try { return (await allRecent()).find(f => f.name === name && f.size === size) || null; }
+  catch { return null; }
+}
+
+/** Remember the current orientation for the open file (quaternion x,y,z,w). */
+async function saveOrientation() {
+  if (!currentFile) return;
+  try {
+    const f = await findRecent(currentFile.name, currentFile.size);
+    if (!f) return;
+    f.quat = content.quaternion.toArray();
+    await tx('readwrite', s => s.put(f));
+  } catch (e) { console.warn('orientation not saved', e); }
+}
+
+async function saveRecent(blob, name, thumb, quat = null) {
   try {
     const list = await allRecent();
     // same file opened again -> replace the old entry
@@ -747,7 +889,7 @@ async function saveRecent(blob, name, thumb) {
     const drop = sorted.slice(MAX_RECENT - 1).map(f => f.id);
     await tx('readwrite', s => {
       [...old, ...drop].forEach(id => s.delete(id));
-      s.add({ name, size: blob.size, date: Date.now(), thumb, blob });
+      s.add({ name, size: blob.size, date: Date.now(), thumb, blob, quat });
     });
   } catch (e) { console.warn('recent files not saved', e); }
 }
@@ -771,6 +913,39 @@ async function refreshRecent() {
 }
 
 // =====================================================================
+//  Export: visible parts in their current orientation as binary STL
+//  (80-byte header, triangle count, then per triangle normal + 3 vertices
+//  as 12 little-endian floats + 2 spare bytes). Used by "Als STL speichern"
+//  and by the Print Bridge build for slicing.
+// =====================================================================
+function exportVisibleSTL() {
+  const vis = visibleParts();
+  const tris = vis.reduce((s, p) => s + p.geom.attributes.position.count / 3, 0);
+  const buf = new ArrayBuffer(84 + tris * 50), dv = new DataView(buf);
+  new TextEncoder().encodeInto(`${APP_NAME} export`, new Uint8Array(buf, 0, 80));
+  dv.setUint32(80, tris, true);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const n = new THREE.Vector3(), t = new THREE.Vector3();
+  let off = 84;
+  content.updateMatrixWorld(true);
+  for (const p of vis) {
+    const pos = p.geom.attributes.position, m = p.front.matrixWorld;
+    for (let i = 0; i < pos.count; i += 3) {
+      a.fromBufferAttribute(pos, i).applyMatrix4(m);
+      b.fromBufferAttribute(pos, i + 1).applyMatrix4(m);
+      c.fromBufferAttribute(pos, i + 2).applyMatrix4(m);
+      n.subVectors(c, b).cross(t.subVectors(a, b)).normalize();
+      for (const v of [n, a, b, c]) {
+        dv.setFloat32(off, v.x, true); dv.setFloat32(off + 4, v.y, true); dv.setFloat32(off + 8, v.z, true);
+        off += 12;
+      }
+      off += 2;
+    }
+  }
+  return new Blob([buf], { type: 'model/stl' });
+}
+
+// =====================================================================
 //  Rotation / lay flat
 // =====================================================================
 function rotateModel(q) {
@@ -778,6 +953,7 @@ function rotateModel(q) {
   content.quaternion.premultiply(q);
   placeModel();
   setView('iso');
+  saveOrientation();        // next time this file opens in the same position
 }
 
 /** Rotate so that the tapped face points straight down onto the bed. */
@@ -791,16 +967,64 @@ function layFlat(hit) {
 // =====================================================================
 //  Section cut along Z
 // =====================================================================
-let cutZ = null; // null = no cut
-function setCut(z) {
-  cutZ = z;
-  cutPlane.constant = z == null ? 1e6 : z;
-  const max = content ? modelBox().max.z : 0;
-  $('#cutVal').textContent = z == null ? 'aus' : `${fmt(z, 2)} mm`;
-  $('#cutRange').value = z == null || max <= 0 ? 1000 : Math.round((z / max) * 1000);
-  $('#bCut').classList.toggle('on', z != null);
+// The cut removes everything on the side TOWARDS the viewer of the chosen
+// direction, so you look straight at the cut face:
+//   Z    – from above  (keeps everything below the height)
+//   X    – from the right
+//   Y    – from the front
+//   view – across the current viewing direction (frozen when chosen)
+// Internally: keep all points p with  dir·p <= value.
+let cut = null;   // null = no cut, else { axis, dir: Vector3, min, max, value }
+const CUT_DIRS = { z: [0, 0, 1], x: [1, 0, 0], y: [0, -1, 0] };
+const CUT_LABEL = { z: 'Höhe', x: 'X ab links', y: 'Y ab hinten', view: 'Tiefe ab hinten' };
+
+/** Choose the cut direction; the cut starts in the middle of the model. */
+function setCutAxis(axis, start = 0.5) {
+  if (!content) return;
+  const dir = axis === 'view'
+    ? camera.position.clone().sub(controls.target).normalize()   // points towards the viewer
+    : new THREE.Vector3(...CUT_DIRS[axis]);
+  // extent of the model along that direction (all 8 box corners)
+  const b = modelBox();
+  let min = Infinity, max = -Infinity;
+  for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) {
+    const d = dir.x * x + dir.y * y + dir.z * z;
+    min = Math.min(min, d); max = Math.max(max, d);
+  }
+  cut = { axis, dir, min, max, value: min + (max - min) * start };
+  applyCut();
+}
+
+function setCutValue(v) {
+  if (!cut) return;
+  cut.value = Math.min(cut.max, Math.max(cut.min, v));
+  applyCut();
+}
+
+/** Compatibility: setCut(null) switches the cut off (used after moving the model). */
+function setCut(v) {
+  if (v == null) { cut = null; applyCut(); } else { if (!cut) setCutAxis('z', 1); setCutValue(v); }
+}
+
+function applyCut() {
+  if (cut) {
+    cutPlane.normal.copy(cut.dir).negate();   // plane keeps  -dir·p + value >= 0
+    cutPlane.constant = cut.value;
+  } else {
+    cutPlane.normal.set(0, 0, -1);
+    cutPlane.constant = 1e6;                  // far away = nothing cut
+  }
+  const span = cut ? cut.max - cut.min : 0;
+  $('#cutLbl').textContent = cut ? CUT_LABEL[cut.axis] : 'Position';
+  $('#cutVal').textContent = cut ? `${fmt(cut.value - cut.min, 2)} mm` : 'aus';
+  $('#cutRange').value = cut && span > 0 ? Math.round((cut.value - cut.min) / span * 1000) : 1000;
+  $$('[data-cutaxis]').forEach(b => b.classList.toggle('on', !!cut && b.dataset.cutaxis === cut.axis));
+  $('#bCut').classList.toggle('on', !!cut);
   requestRender();
 }
+
+/** Is this point still visible (not cut away)? */
+const notCut = p => !cut || cut.dir.dot(p) <= cut.value + 1e-6;
 
 // =====================================================================
 //  Measuring: tap two points on the surface (snaps to nearby corners)
@@ -900,7 +1124,7 @@ renderer.domElement.addEventListener('pointerup', e => {
   raycaster.setFromCamera(new THREE.Vector2(px / rect.width * 2 - 1, -(py / rect.height) * 2 + 1), camera);
   // only visible parts, and ignore hits above the section plane (they are cut away)
   const hit = raycaster.intersectObjects(visibleParts().map(p => p.front), false)
-    .find(h => cutZ == null || h.point.z <= cutZ + 1e-6);
+    .find(h => notCut(h.point));
   if (!hit) return;
 
   if (tapMode === 'flat') layFlat(hit);
@@ -917,7 +1141,8 @@ function updateDims() {
   const fits = s.x <= printer.x && s.y <= printer.y && s.z <= printer.z;
   const fitsRot = !fits && s.y <= printer.x && s.x <= printer.y && s.z <= printer.z;
   el.innerHTML = `X ${fmt(s.x)} · Y ${fmt(s.y)} · Z ${fmt(s.z)} mm<br>` +
-    `<span class="fit ${fits || fitsRot ? 'ok' : 'bad'}">${fits ? '✓ passt' : fitsRot ? '✓ passt um 90° gedreht' : '✗ zu groß'} für ${printer.name}</span>`;
+    `<span class="fit ${fits || fitsRot ? 'ok' : 'bad'}">${fits ? '✓ passt' : fitsRot ? '✓ passt um 90° gedreht' : '✗ zu groß'} für ${printer.name}</span>` +
+    (parts.some(p => p.visible && hasMeshErrors(p.stats)) ? '<br><span class="fit bad">⚠ Mesh-Fehler – siehe „Prüfen“</span>' : '');
   el.style.display = 'block';
   volumeBox.material.color.set(fits || fitsRot ? 0x3b4452 : 0xff5a5a);
 }
@@ -937,9 +1162,7 @@ function updateInfo() {
     ['Volumen', `${fmt(vol / 1000, 2)} cm³`],
     ['Oberfläche', `${fmt(area / 100, 1)} cm²`],
     ['Dreiecke', tris.toLocaleString('de-DE')],
-    ['Mesh', unchecked ? 'nicht geprüft (sehr groß)'
-      : open === 0 && bad === 0 ? '✓ geschlossen'
-      : `⚠ ${open} offene, ${bad} mehrfache Kanten`],
+    ['Mesh', unchecked ? 'nicht geprüft (sehr groß)' : meshSummary(vis)],
   ];
   if (parts.length > 1) rows.unshift(['Teile', `${vis.length} von ${parts.length} sichtbar`]);
   $('#infoTable').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
@@ -961,6 +1184,7 @@ if (__PRINT__) {
     $, $$, toast, fmt, escapeHtml, closeSheets,
     content: () => content,
     visibleParts,
+    exportSTL: exportVisibleSTL,
     currentFile: () => currentFile,
     // the printer chosen for slicing also defines the bed shown here
     setPrinterBed: ({ name, x, y, z }) => {
@@ -975,7 +1199,7 @@ if (__PRINT__) sheets.bPrint = '#sheetPrint';
 function closeSheets() {
   $$('.sheet').forEach(s => s.classList.remove('open'));
   Object.keys(sheets).forEach(id => $('#' + id).classList.remove('on'));
-  $('#bCut').classList.toggle('on', cutZ != null);
+  $('#bCut').classList.toggle('on', !!cut);
   $('#bCheck').classList.toggle('on', settings.overOn || thinOn);
 }
 for (const [btn, sel] of Object.entries(sheets)) {
@@ -987,7 +1211,7 @@ for (const [btn, sel] of Object.entries(sheets)) {
       $(sel).classList.add('open'); $('#' + btn).classList.add('on');
       if (btn === 'bOpen') refreshRecent();
       if (btn === 'bInfo') updateInfo();
-      if (btn === 'bCut' && cutZ == null && content) setCut(modelBox().max.z);
+      if (btn === 'bCut' && !cut && content) setCutAxis('z', 1);   // start: Z, nothing cut yet
       if (btn === 'bPrint') printApi.open();
     }
   };
@@ -1044,7 +1268,20 @@ $('#btnLayFlat').onclick = () => {
   closeSheets(); setTapMode('flat');
   toast('Fläche antippen, die unten liegen soll');
 };
-$('#btnResetRot').onclick = () => { if (content) { content.quaternion.identity(); placeModel(); setView('iso'); } };
+$('#btnResetRot').onclick = () => {
+  if (!content) return;
+  content.quaternion.identity(); placeModel(); setView('iso'); saveOrientation();
+};
+$('#btnSaveStl').onclick = () => {
+  if (!content) return;
+  const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
+  const a = Object.assign(document.createElement('a'),
+    { href: URL.createObjectURL(exportVisibleSTL()), download: `${base}_ausgerichtet.stl` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('STL in „Downloads“ gespeichert');
+};
+$('#tglErrors').onclick = () => setErrors(!errorsOn);
 
 // Check sheet: overhangs
 const showOverAngle = () => { $('#overVal').textContent = `${settings.overAngle}°`; $('#overRange').value = settings.overAngle; };
@@ -1077,18 +1314,20 @@ $('#diaSel').onchange = e => { settings.dia = e.target.value; saveSettings(); up
 
 // Cut sheet: slider and ±0.2 mm steps (one layer)
 $('#cutRange').oninput = e => {
-  if (!content) return;
-  setCut(modelBox().max.z * e.target.value / 1000);
+  if (!cut) return;
+  setCutValue(cut.min + (cut.max - cut.min) * e.target.value / 1000);
 };
+// ±0.2 mm = one layer; Z snaps to the layer grid from the bed
 const stepCut = d => {
-  if (!content) return;
-  const max = modelBox().max.z;
-  const z = Math.min(max, Math.max(0, Math.round(((cutZ ?? max) + d) / 0.2) * 0.2));
-  setCut(z);
+  if (!cut) return;
+  let v = cut.value + d;
+  if (cut.axis === 'z') v = cut.min + Math.round((v - cut.min) / 0.2) * 0.2;
+  setCutValue(v);
 };
 $('#cutDown').onclick = () => stepCut(-0.2);
 $('#cutUp').onclick = () => stepCut(0.2);
-$('#cutOff').onclick = () => { setCut(null); closeSheets(); };
+$$('[data-cutaxis]').forEach(b => (b.onclick = () => setCutAxis(b.dataset.cutaxis)));
+$('#cutReset').onclick = () => { setCut(null); closeSheets(); };
 
 // Toggle states from saved settings
 $('#tglBed').classList.toggle('on', settings.bed);
@@ -1104,11 +1343,11 @@ showThin();
 //  Misc helpers
 // ---------------------------------------------------------------------
 let toastTimer;
-function toast(msg) {
+function toast(msg, ms = 2600) {
   const t = $('#toast');
   t.textContent = msg; t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
 }
 function fmtBytes(n) {
   return n > 1048576 ? `${fmt(n / 1048576, 1)} MB` : `${fmt(n / 1024, 0)} KB`;

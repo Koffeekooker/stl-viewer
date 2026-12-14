@@ -7,13 +7,12 @@
 //  to the printer (PrusaLink / Moonraker).
 // =====================================================================
 
-import * as THREE from 'three';
-
 /**
  * ctx = what the module needs from the viewer:
  *   $, $$, toast, fmt, escapeHtml – helpers
  *   content()        – the model group (or null)
  *   visibleParts()   – parts currently shown
+ *   exportSTL()      – visible parts, current orientation, as binary STL Blob
  *   currentFile()    – { name, size } of the loaded file
  *   closeSheets()
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
@@ -168,37 +167,6 @@ export function initPrint(ctx) {
     $('#slResult').style.display = 'none';
   }
 
-  // ---------- model export ----------
-  /** Visible parts in their current orientation as binary STL:
-   *  80-byte header, triangle count, then per triangle normal + 3 vertices
-   *  (12 little-endian floats) + 2 spare bytes. */
-  function exportSTL() {
-    const vis = ctx.visibleParts();
-    const tris = vis.reduce((s, p) => s + p.geom.attributes.position.count / 3, 0);
-    const buf = new ArrayBuffer(84 + tris * 50), dv = new DataView(buf);
-    new TextEncoder().encodeInto('Print Bridge export', new Uint8Array(buf, 0, 80));
-    dv.setUint32(80, tris, true);
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
-    const n = new THREE.Vector3(), t = new THREE.Vector3();
-    let off = 84;
-    ctx.content().updateMatrixWorld(true);
-    for (const p of vis) {
-      const pos = p.geom.attributes.position, m = p.front.matrixWorld;
-      for (let i = 0; i < pos.count; i += 3) {
-        a.fromBufferAttribute(pos, i).applyMatrix4(m);
-        b.fromBufferAttribute(pos, i + 1).applyMatrix4(m);
-        c.fromBufferAttribute(pos, i + 2).applyMatrix4(m);
-        n.subVectors(c, b).cross(t.subVectors(a, b)).normalize();
-        for (const v of [n, a, b, c]) {
-          dv.setFloat32(off, v.x, true); dv.setFloat32(off + 4, v.y, true); dv.setFloat32(off + 8, v.z, true);
-          off += 12;
-        }
-        off += 2;
-      }
-    }
-    return new Blob([buf], { type: 'model/stl' });
-  }
-
   // ---------- slice ----------
   const fmtTime = s => {
     if (s == null) return '–';
@@ -209,7 +177,7 @@ export function initPrint(ctx) {
   $('#slSlice').onclick = async () => {
     if (!ctx.content()) return;
     const fd = new FormData();
-    fd.append('model', exportSTL(), 'model.stl');
+    fd.append('model', ctx.exportSTL(), 'model.stl');
     fd.append('name', ctx.currentFile()?.name || 'modell');
     for (const [k, sel] of [['printer', '#slPrinter'], ['process', '#slProcess'], ['filament', '#slFilament'],
       ['infill', '#slInfill'], ['walls', '#slWalls']]) fd.append(k, $(sel).value);
