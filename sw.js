@@ -4,9 +4,11 @@
 // =====================================================================
 
 // Bump this whenever app files change, so phones fetch the new version.
-const VERSION = 'stlviewer-v1';
+const VERSION = 'stlviewer-v2';
 const APP_FILES = ['./', './index.html', './app.js', './manifest.webmanifest',
-                   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
+                   './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
+                   // OpenCascade for STEP/IGES (7.6 MB, cached once so it also works offline)
+                   './vendor/occt/occt-import-js.js', './vendor/occt/occt-import-js-worker.js', './vendor/occt/occt-import-js.wasm'];
 
 // Install: put all app files into the cache
 self.addEventListener('install', e => {

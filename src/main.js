@@ -1,10 +1,12 @@
 // =====================================================================
-//  STL Viewer – offline web app (PWA) for viewing STL / 3MF / OBJ files
-//  on the phone. Everything happens locally in the browser; files are
-//  never uploaded anywhere.
+//  STL Viewer – offline web app (PWA) for viewing STL / 3MF / OBJ /
+//  STEP / IGES files on the phone. Everything happens locally in the
+//  browser; files are never uploaded anywhere.
 //
 //  Built with three.js. This file is bundled into ../app.js with esbuild
 //  (see build.sh), so the app works offline without any CDN.
+//  STEP/IGES are converted to triangles by OpenCascade (occt-import-js,
+//  WebAssembly) in a Web Worker – files in vendor/occt/.
 //
 //  Coordinate system: like slicers and CAD, Z points UP. The build plate
 //  lies in the X/Y plane, front of the printer is -Y.
@@ -16,6 +18,7 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
 
 // Must be set BEFORE cameras/lights/controls are created: makes Z the "up" axis.
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -42,13 +45,19 @@ const MATERIALS = [
   { id: 'pc',   name: 'PC',   rho: 1.20 },
 ];
 
+// Highlight colours of the checks (linear RGB 0..1)
+const COL_OVER_START = new THREE.Color(1.0, 0.80, 0.05); // just past the limit: yellow
+const COL_OVER_END   = new THREE.Color(0.85, 0.05, 0.05); // nearly horizontal: red
+const COL_THIN       = new THREE.Color(0.10, 0.40, 1.00); // too thin: blue
+
 // ---------------------------------------------------------------------
 //  Persistent settings (localStorage). Wrapped in try/catch because
 //  storage can be unavailable in some browser modes.
 // ---------------------------------------------------------------------
 const settings = Object.assign({
   color: '#ff8a1f', printer: 'coreone', material: 'petg', dia: '1.75',
-  bed: true, edges: false, ortho: false,
+  bed: true, edges: false, ortho: false, wire: false,
+  overOn: false, overAngle: 45, thinLimit: 0.72,
 }, loadSettings());
 
 function loadSettings() {
@@ -209,26 +218,34 @@ function buildBed() {
 
 // =====================================================================
 //  The model
-//  content  = group holding all meshes of the loaded file
-//  Each part has a front mesh (normal shading) and a back mesh that only
-//  draws inside faces in dark red – visible when the section cut opens it.
+//  content = group holding all parts of the loaded file.
+//  Each part has:
+//    front – normal shading, colours come from a per-vertex colour
+//            attribute (base colour, overhang and thin-wall highlights)
+//    back  – only the inside faces in dark red, visible when the
+//            section cut opens the model
+//    wire  – wireframe overlay (toggle, and while "lay flat" is active)
+//    edges – optional black feature edges (computed on demand)
 // =====================================================================
 let content = null;          // THREE.Group of the current model
-let frontMeshes = [];        // meshes used for raycasting
-let stats = null;            // volume, area, triangles ... (computed once per file)
-let currentFile = null;      // { name, size }
+let parts = [];              // see makePart()
+let currentFile = null;      // { name, size, format }
 
 const cutPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 1e6); // keeps everything with z <= constant
 const frontMat = new THREE.MeshStandardMaterial({
-  color: settings.color, roughness: 0.55, metalness: 0.05,
+  color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0.05,
   clippingPlanes: [cutPlane], polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
 });
 const backMat = new THREE.MeshBasicMaterial({ color: 0x7a1c1c, side: THREE.BackSide, clippingPlanes: [cutPlane] });
 const edgeMat = new THREE.LineBasicMaterial({ color: 0x111111, clippingPlanes: [cutPlane] });
+const wireMat = new THREE.MeshBasicMaterial({
+  color: 0x000000, wireframe: true, transparent: true, opacity: 0.4, depthWrite: false, clippingPlanes: [cutPlane],
+});
 
-/** Turn whatever the loader returned into clean, flat-shaded geometries
- *  with all transforms baked in (3MF and OBJ can contain nested groups). */
-function collectGeometries(object) {
+/** Turn whatever a loader returned into clean, flat-shaded parts with all
+ *  transforms baked in (3MF and OBJ can contain nested groups).
+ *  Returns [{ name, geom }]. */
+function collectParts(object) {
   const out = [];
   object.updateMatrixWorld(true);
   object.traverse(o => {
@@ -238,105 +255,310 @@ function collectGeometries(object) {
     for (const name of Object.keys(g.attributes)) if (name !== 'position') g.deleteAttribute(name);
     g.applyMatrix4(o.matrixWorld);
     g.computeVertexNormals(); // on non-indexed geometry this gives flat shading
-    out.push(g);
+    if (g.attributes.position.count) out.push({ name: o.name || o.parent?.name || '', geom: g });
   });
+  out.forEach((p, i) => (p.name ||= `Teil ${i + 1}`));
   return out;
 }
 
 function disposeModel() {
   if (!content) return;
-  content.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  for (const p of parts) {
+    p.geom.boundsTree = null;
+    p.geom.dispose();
+    p.edges?.geometry.dispose();
+  }
   scene.remove(content);
-  content = null; frontMeshes = []; stats = null;
+  content = null; parts = [];
   clearMeasure();
 }
 
-function buildModel(geometries) {
+function buildModel(list) {
   disposeModel();
   content = new THREE.Group();
-  for (const g of geometries) {
-    const front = new THREE.Mesh(g, frontMat);
-    const back = new THREE.Mesh(g, backMat);
-    back.raycast = () => {}; // never pick the inside
-    content.add(front, back);
-    frontMeshes.push(front);
-  }
+  parts = list.map(({ name, geom }) => {
+    // colour attribute, filled by updateColors()
+    geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(geom.attributes.position.count * 3), 3));
+    const front = new THREE.Mesh(geom, frontMat);
+    const back = new THREE.Mesh(geom, backMat);
+    back.raycast = () => {};            // never pick the inside
+    const wire = new THREE.Mesh(geom, wireMat);
+    wire.raycast = () => {};
+    wire.visible = false;
+    content.add(front, back, wire);
+    return { name, geom, front, back, wire, edges: null, visible: true,
+             color: new THREE.Color(), stats: computeStats(geom), thick: null };
+  });
+  assignPartColors();
   scene.add(content);
-  stats = computeStats(geometries);
   if (settings.edges) setEdges(true);
+  updateWire();
+  renderPartsList();
 }
 
-/** Volume, surface, triangle count and open-edge check.
+/** One part: base colour from the picker. Several parts: each gets its own
+ *  hue, stepped by the golden ratio so neighbours look clearly different. */
+function assignPartColors() {
+  const base = new THREE.Color(settings.color);
+  const hsl = base.getHSL({});
+  parts.forEach((p, i) => {
+    if (i === 0 || parts.length === 1) p.color.copy(base);
+    else p.color.setHSL((hsl.h + i * 0.381966) % 1, Math.max(hsl.s, 0.55), Math.min(Math.max(hsl.l, 0.45), 0.6));
+  });
+  updateColors();
+}
+
+/** Volume, surface, triangle count and open-edge check for one part.
  *  Volume uses the "signed tetrahedron" trick: sum of p1·(p2×p3)/6. */
-function computeStats(geometries) {
+function computeStats(g) {
   let vol = 0, area = 0, tris = 0;
   const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   const ab = new THREE.Vector3(), ac = new THREE.Vector3();
-  for (const g of geometries) {
-    const p = g.attributes.position.array;
-    for (let i = 0; i < p.length; i += 9) {
-      a.set(p[i], p[i + 1], p[i + 2]); b.set(p[i + 3], p[i + 4], p[i + 5]); c.set(p[i + 6], p[i + 7], p[i + 8]);
-      vol += a.dot(ab.copy(b).cross(c)) / 6;
-      area += ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2;
-      tris++;
-    }
+  const p = g.attributes.position.array;
+  for (let i = 0; i < p.length; i += 9) {
+    a.set(p[i], p[i + 1], p[i + 2]); b.set(p[i + 3], p[i + 4], p[i + 5]); c.set(p[i + 6], p[i + 7], p[i + 8]);
+    vol += a.dot(ab.copy(b).cross(c)) / 6;
+    area += ab.subVectors(b, a).cross(ac.subVectors(c, a)).length() / 2;
+    tris++;
   }
   // Open / non-manifold edges: in a closed solid every edge belongs to exactly 2 triangles.
   // Skipped for huge meshes because it costs memory and time.
   let openEdges = null, badEdges = null;
   if (tris <= 1_500_000) {
     openEdges = 0; badEdges = 0;
-    for (const g of geometries) {
-      const m = mergeVertices(g.clone().deleteAttribute('normal'), 1e-4);
-      const idx = m.index.array, n = m.attributes.position.count;
-      const count = new Map();
-      for (let i = 0; i < idx.length; i += 3) {
-        for (let k = 0; k < 3; k++) {
-          const u = idx[i + k], v = idx[i + (k + 1) % 3];
-          const key = u < v ? u * n + v : v * n + u;
-          count.set(key, (count.get(key) || 0) + 1);
-        }
+    const m = mergeVertices(new THREE.BufferGeometry().setAttribute('position', g.attributes.position), 1e-4);
+    const idx = m.index.array, n = m.attributes.position.count;
+    const count = new Map();
+    for (let i = 0; i < idx.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const u = idx[i + k], v = idx[i + (k + 1) % 3];
+        const key = u < v ? u * n + v : v * n + u;
+        count.set(key, (count.get(key) || 0) + 1);
       }
-      for (const cnt of count.values()) { if (cnt === 1) openEdges++; else if (cnt > 2) badEdges++; }
-      m.dispose();
     }
+    for (const cnt of count.values()) { if (cnt === 1) openEdges++; else if (cnt > 2) badEdges++; }
+    m.dispose();
   }
   return { vol: Math.abs(vol), area, tris, openEdges, badEdges };
 }
 
+const visibleParts = () => parts.filter(p => p.visible);
+
+/** Bounding box of the visible parts (or of all parts with all=true). */
+function modelBox(all = false) {
+  const box = new THREE.Box3();
+  for (const p of all ? parts : visibleParts()) box.union(new THREE.Box3().setFromObject(p.front, true));
+  if (box.isEmpty()) box.set(new THREE.Vector3(), new THREE.Vector3());
+  return box;
+}
+
 /** Center the model on the bed (X/Y) and put its lowest point on z = 0.
+ *  Uses ALL parts, so hiding a part does not make the others jump.
  *  Called after loading and after every rotation. */
 function placeModel() {
   content.position.set(0, 0, 0);
   content.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(content, true);
+  const box = modelBox(true);
   const ctr = box.getCenter(new THREE.Vector3());
   content.position.set(printer.x / 2 - ctr.x, printer.y / 2 - ctr.y, -box.min.z);
   content.updateMatrixWorld(true);
   clearMeasure();
   setCut(null);          // reset section when the model moves
+  updateColors();        // overhangs depend on the orientation
   updateDims();
   updateInfo();
   requestRender();
 }
 
-function modelBox() {
-  return new THREE.Box3().setFromObject(content, true);
+// ---------------------------------------------------------------------
+//  Wireframe overlay and feature edges
+// ---------------------------------------------------------------------
+function updateWire() {
+  const show = settings.wire || tapMode === 'flat';
+  for (const p of parts) p.wire.visible = show && p.visible;
+  $('#tglWire').classList.toggle('on', settings.wire);
+  requestRender();
 }
 
-// ---------------------------------------------------------------------
-//  Optional black feature edges (only computed when switched on)
-// ---------------------------------------------------------------------
 function setEdges(on) {
   settings.edges = on; saveSettings();
   $('#tglEdges').classList.toggle('on', on);
-  if (!content) return;
-  // remove existing edge lines
-  content.children.filter(o => o.isLineSegments).forEach(o => { o.geometry.dispose(); content.remove(o); });
-  if (on) {
-    if (stats && stats.tris > 400_000) toast('Kanten bei großen Modellen dauern etwas …');
-    for (const m of frontMeshes) content.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry, 25), edgeMat));
+  if (on && parts.reduce((s, p) => s + p.stats.tris, 0) > 400_000) toast('Kanten bei großen Modellen dauern etwas …');
+  for (const p of parts) {
+    if (on && !p.edges) {
+      p.edges = new THREE.LineSegments(new THREE.EdgesGeometry(p.geom, 25), edgeMat);
+      content.add(p.edges);
+    }
+    if (p.edges) p.edges.visible = on && p.visible;
   }
+  requestRender();
+}
+
+// =====================================================================
+//  Checks: overhangs and thin walls, shown as vertex colours
+// =====================================================================
+let thinOn = false;
+
+/** Rewrite the colour attribute of every part:
+ *  base colour, then overhang gradient, then thin walls (strongest). */
+function updateColors() {
+  if (!content) return;
+  content.updateMatrixWorld(true);
+  const q = content.quaternion, zOff = content.position.z;
+  const limit = settings.overAngle;                    // degrees from vertical
+  const n = new THREE.Vector3(), v = new THREE.Vector3(), col = new THREE.Color();
+  let overArea = 0, thinArea = 0, thinMin = Infinity;
+
+  for (const p of parts) {
+    const pos = p.geom.attributes.position.array;
+    const nor = p.geom.attributes.normal.array;
+    const out = p.geom.attributes.color.array;
+    const triCount = pos.length / 9;
+    for (let t = 0; t < triCount; t++) {
+      const i = t * 9;
+      col.copy(p.color);
+
+      if (settings.overOn) {
+        n.set(nor[i], nor[i + 1], nor[i + 2]).applyQuaternion(q);
+        if (n.z < 0) {
+          // angle of the surface measured from the vertical: 0° = wall, 90° = ceiling
+          const fromVertical = 90 - THREE.MathUtils.radToDeg(Math.acos(Math.min(1, -n.z)));
+          if (fromVertical > limit && !onBed(pos, i, q, zOff, v)) {
+            const k = (fromVertical - limit) / Math.max(1, 90 - limit);
+            col.copy(COL_OVER_START).lerp(COL_OVER_END, Math.min(1, k));
+            overArea += triArea(pos, i);
+          }
+        }
+      }
+      if (thinOn && p.thick && p.visible) {
+        const d = p.thick[t];
+        if (d < settings.thinLimit) { col.copy(COL_THIN); thinArea += triArea(pos, i); }
+        if (d < thinMin) thinMin = d;
+      }
+      for (let k = 0; k < 9; k += 3) { out[i + k] = col.r; out[i + k + 1] = col.g; out[i + k + 2] = col.b; }
+    }
+    p.geom.attributes.color.needsUpdate = true;
+  }
+
+  $('#overInfo').textContent = settings.overOn
+    ? `Überhangfläche: ${fmt(overArea / 100, 2)} cm²` : '';
+  $('#thinInfo').textContent = thinOn && parts.some(p => p.thick)
+    ? `Zu dünn: ${fmt(thinArea / 100, 2)} cm² · dünnste Stelle ≈ ${isFinite(thinMin) ? fmt(thinMin, 2) + ' mm' : '–'}` : '';
+  requestRender();
+}
+
+// A downward face lying on the bed (z ≈ 0) is not an overhang.
+function onBed(pos, i, q, zOff, v) {
+  for (let k = 0; k < 9; k += 3) {
+    v.set(pos[i + k], pos[i + k + 1], pos[i + k + 2]).applyQuaternion(q);
+    if (v.z + zOff > 0.05) return false;
+  }
+  return true;
+}
+const _ta = new THREE.Vector3(), _tb = new THREE.Vector3();
+function triArea(p, i) {
+  _ta.set(p[i + 3] - p[i], p[i + 4] - p[i + 1], p[i + 5] - p[i + 2]);
+  _tb.set(p[i + 6] - p[i], p[i + 7] - p[i + 1], p[i + 8] - p[i + 2]);
+  return _ta.cross(_tb).length() / 2;
+}
+
+/** Wall thickness per triangle: shoot a ray from the triangle's centre
+ *  straight into the material (against the normal) and measure the
+ *  distance to the opposite surface. A BVH makes this fast.
+ *  Thickness does not change when the model is rotated, so it is
+ *  computed once per file. Runs in chunks so the UI stays responsive. */
+async function computeThickness() {
+  const todo = parts.filter(p => !p.thick);
+  if (!todo.length) return;
+  const total = todo.reduce((s, p) => s + p.stats.tris, 0);
+  let done = 0;
+  const busy = $('#busy');
+  busy.style.display = 'grid';
+  const ray = new THREE.Ray(), eps = 1e-3;
+  try {
+    for (const p of todo) {
+      busy.textContent = 'Wandstärken: Suchbaum …';
+      await new Promise(r => setTimeout(r, 20));
+      const bvh = new MeshBVH(p.geom);
+      const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
+      const n = pos.length / 9;
+      const thick = new Float32Array(n);
+      let lastPaint = performance.now();
+      for (let t = 0; t < n; t++) {
+        const i = t * 9;
+        const nx = nor[i], ny = nor[i + 1], nz = nor[i + 2];
+        // start a hair inside the surface, so the ray does not hit its own triangle
+        ray.origin.set(
+          (pos[i] + pos[i + 3] + pos[i + 6]) / 3 - nx * eps,
+          (pos[i + 1] + pos[i + 4] + pos[i + 7]) / 3 - ny * eps,
+          (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3 - nz * eps);
+        ray.direction.set(-nx, -ny, -nz);
+        const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
+        thick[t] = hit ? hit.distance + eps : Infinity;   // Infinity = open mesh, ray escaped
+        // every ~60 ms give the browser a chance to repaint the progress
+        if ((t & 1023) === 0 && performance.now() - lastPaint > 60) {
+          busy.textContent = `Wandstärken prüfen … ${Math.round((done + t) / total * 100)} %`;
+          await new Promise(r => setTimeout(r, 0));
+          lastPaint = performance.now();
+        }
+      }
+      p.thick = thick;
+      done += n;
+    }
+  } finally {
+    busy.style.display = 'none';
+    busy.textContent = 'Lade Modell …';
+  }
+}
+
+async function setThin(on) {
+  if (on && content) await computeThickness();
+  thinOn = on && !!content;
+  $('#tglThin').classList.toggle('on', thinOn);
+  updateColors();
+}
+function setOver(on) {
+  settings.overOn = on; saveSettings();
+  $('#tglOver').classList.toggle('on', on);
+  updateColors();
+}
+
+// =====================================================================
+//  Parts list (only shown when the file has more than one part)
+// =====================================================================
+function renderPartsList() {
+  const box = $('#partsBox');
+  box.style.display = parts.length > 1 ? 'block' : 'none';
+  if (parts.length < 2) return;
+  const ul = $('#partsList');
+  ul.innerHTML = '';
+  parts.forEach(p => {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="dot" style="background:#${p.color.getHexString()}"></span>
+      <span class="n">${escapeHtml(p.name)}<small>${p.stats.tris.toLocaleString('de-DE')} Dreiecke · ${fmt(p.stats.vol / 1000, 2)} cm³</small></span>
+      <input type="checkbox" ${p.visible ? 'checked' : ''}>`;
+    li.querySelector('input').onchange = e => setPartVisible(p, e.target.checked);
+    li.querySelector('.n').onclick = () => {        // tap the name: show only this part
+      parts.forEach(o => setPartVisible(o, o === p, false));
+      afterVisibilityChange();
+    };
+    ul.appendChild(li);
+  });
+}
+
+function setPartVisible(p, on, refresh = true) {
+  p.visible = on;
+  p.front.visible = p.back.visible = on;
+  if (p.edges) p.edges.visible = on && settings.edges;
+  if (refresh) afterVisibilityChange();
+}
+function afterVisibilityChange() {
+  updateWire();
+  clearMeasure();
+  updateColors();
+  updateDims();
+  updateInfo();
+  renderPartsList();
   requestRender();
 }
 
@@ -374,16 +596,50 @@ function setView(name = 'iso') {
 // =====================================================================
 //  Loading files
 // =====================================================================
+const CAD_FORMATS = { step: 'step', stp: 'step', iges: 'iges', igs: 'iges', brep: 'brep', brp: 'brep' };
 
 /** Guess the format from file name, falling back to the first bytes. */
 function detectFormat(name, buf) {
   const ext = (name.split('.').pop() || '').toLowerCase();
   if (['stl', '3mf', 'obj'].includes(ext)) return ext;
-  const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 80));
+  if (CAD_FORMATS[ext]) return CAD_FORMATS[ext];
+  const head = new Uint8Array(buf, 0, Math.min(buf.byteLength, 200));
   if (head[0] === 0x50 && head[1] === 0x4b) return '3mf';               // "PK" = zip
   const txt = new TextDecoder().decode(head);
+  if (txt.startsWith('ISO-10303-21')) return 'step';
   if (/^\s*(#|v |o |g |mtllib)/.test(txt)) return 'obj';
   return 'stl';                                                       // binary or ASCII STL
+}
+
+/** STEP / IGES / BREP: OpenCascade (WebAssembly) triangulates the solids.
+ *  Runs in a Web Worker, so the screen does not freeze meanwhile.
+ *  The 7.6 MB wasm file is cached by the service worker for offline use. */
+function readCad(buf, format) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker('vendor/occt/occt-import-js-worker.js');
+    w.onmessage = e => { w.terminate(); e.data?.success ? resolve(e.data) : reject(new Error(`${format.toUpperCase()} konnte nicht gelesen werden`)); };
+    w.onerror = e => { w.terminate(); reject(new Error(e.message || 'CAD-Import fehlgeschlagen')); };
+    const params = {
+      linearUnit: 'millimeter',
+      linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.001, // fine tessellation
+      angularDeflection: 0.35,
+    };
+    const data = new Uint8Array(buf);
+    w.postMessage({ format, buffer: data, params }, [data.buffer]);
+  });
+}
+
+function cadToGroup(result) {
+  const group = new THREE.Group();
+  result.meshes.forEach((m, i) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
+    g.setIndex(m.index.array);
+    const mesh = new THREE.Mesh(g);
+    mesh.name = m.name || `Körper ${i + 1}`;
+    group.add(mesh);
+  });
+  return group;
 }
 
 async function loadFile(blob, name, { remember = true } = {}) {
@@ -392,19 +648,24 @@ async function loadFile(blob, name, { remember = true } = {}) {
   try {
     const buf = await blob.arrayBuffer();
     const fmtName = detectFormat(name, buf);
-    let geometries;
+    let list;
     if (fmtName === 'stl') {
-      geometries = collectGeometries(new THREE.Mesh(new STLLoader().parse(buf)));
+      list = collectParts(new THREE.Mesh(new STLLoader().parse(buf)));
+      if (list.length === 1) list[0].name = name.replace(/\.[^.]+$/, '');
     } else if (fmtName === '3mf') {
-      geometries = collectGeometries(new ThreeMFLoader().parse(buf));
+      list = collectParts(new ThreeMFLoader().parse(buf));
+    } else if (fmtName === 'obj') {
+      list = collectParts(new OBJLoader().parse(new TextDecoder().decode(buf)));
     } else {
-      geometries = collectGeometries(new OBJLoader().parse(new TextDecoder().decode(buf)));
+      $('#busy').textContent = `${fmtName.toUpperCase()} wird umgerechnet …`;
+      list = collectParts(cadToGroup(await readCad(buf, fmtName)));
     }
-    if (!geometries.length || !geometries.some(g => g.attributes.position.count)) throw new Error('Keine Geometrie in der Datei gefunden.');
+    if (!list.length) throw new Error('Keine Geometrie in der Datei gefunden.');
 
-    buildModel(geometries);
+    thinOn = false; $('#tglThin').classList.remove('on');
+    buildModel(list);
     currentFile = { name, size: blob.size, format: fmtName };
-    $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}</small>`;
+    $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? ` · ${parts.length} Teile` : ''}</small>`;
     document.title = name + ' – STL Viewer';
     $('#empty').style.display = 'none';
     $$('#bar button').forEach(b => (b.disabled = false));
@@ -422,6 +683,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     toast('Fehler: ' + (err.message || err));
   } finally {
     $('#busy').style.display = 'none';
+    $('#busy').textContent = 'Lade Modell …';
   }
 }
 
@@ -510,6 +772,7 @@ function rotateModel(q) {
 /** Rotate so that the tapped face points straight down onto the bed. */
 function layFlat(hit) {
   const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+  setTapMode(null);
   rotateModel(new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1)));
   toast('Fläche liegt auf dem Bett');
 }
@@ -600,6 +863,14 @@ let tapMode = null; // null | 'flat' | 'measure'
 let down = null;
 const raycaster = new THREE.Raycaster();
 
+function setTapMode(mode) {
+  if (tapMode === 'measure' && mode !== 'measure') clearMeasure();
+  tapMode = mode;
+  $('#bMeasure').classList.toggle('on', mode === 'measure');
+  $('#btnLayFlat').classList.toggle('on', mode === 'flat');
+  updateWire();   // the wireframe helps to pick the right face for "lay flat"
+}
+
 renderer.domElement.addEventListener('pointerdown', e => {
   down = e.isPrimary ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
 });
@@ -616,11 +887,12 @@ renderer.domElement.addEventListener('pointerup', e => {
   const rect = renderer.domElement.getBoundingClientRect();
   const px = e.clientX - rect.left, py = e.clientY - rect.top;
   raycaster.setFromCamera(new THREE.Vector2(px / rect.width * 2 - 1, -(py / rect.height) * 2 + 1), camera);
-  // ignore hits that lie above the section plane (they are cut away)
-  const hit = raycaster.intersectObjects(frontMeshes, false).find(h => cutZ == null || h.point.z <= cutZ + 1e-6);
+  // only visible parts, and ignore hits above the section plane (they are cut away)
+  const hit = raycaster.intersectObjects(visibleParts().map(p => p.front), false)
+    .find(h => cutZ == null || h.point.z <= cutZ + 1e-6);
   if (!hit) return;
 
-  if (tapMode === 'flat') { tapMode = null; layFlat(hit); }
+  if (tapMode === 'flat') layFlat(hit);
   else if (tapMode === 'measure') addMeasurePoint(snapToVertex(hit, px, py));
 });
 
@@ -640,25 +912,31 @@ function updateDims() {
 }
 
 function updateInfo() {
-  if (!content || !stats) return;
+  if (!content) return;
+  const vis = visibleParts();
+  const sum = k => vis.reduce((s, p) => s + p.stats[k], 0);
+  const vol = sum('vol'), area = sum('area'), tris = sum('tris');
+  const unchecked = vis.some(p => p.stats.openEdges == null);
+  const open = sum('openEdges'), bad = sum('badEdges');
   const s = modelBox().getSize(new THREE.Vector3());
   const rows = [
     ['Breite (X)', `${fmt(s.x, 2)} mm`],
     ['Tiefe (Y)', `${fmt(s.y, 2)} mm`],
     ['Höhe (Z)', `${fmt(s.z, 2)} mm`],
-    ['Volumen', `${fmt(stats.vol / 1000, 2)} cm³`],
-    ['Oberfläche', `${fmt(stats.area / 100, 1)} cm²`],
-    ['Dreiecke', stats.tris.toLocaleString('de-DE')],
-    ['Mesh', stats.openEdges == null ? 'nicht geprüft (sehr groß)'
-      : stats.openEdges === 0 && stats.badEdges === 0 ? '✓ geschlossen'
-      : `⚠ ${stats.openEdges} offene, ${stats.badEdges} mehrfache Kanten`],
+    ['Volumen', `${fmt(vol / 1000, 2)} cm³`],
+    ['Oberfläche', `${fmt(area / 100, 1)} cm²`],
+    ['Dreiecke', tris.toLocaleString('de-DE')],
+    ['Mesh', unchecked ? 'nicht geprüft (sehr groß)'
+      : open === 0 && bad === 0 ? '✓ geschlossen'
+      : `⚠ ${open} offene, ${bad} mehrfache Kanten`],
   ];
+  if (parts.length > 1) rows.unshift(['Teile', `${vis.length} von ${parts.length} sichtbar`]);
   $('#infoTable').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
 
   const mat = MATERIALS.find(m => m.id === settings.material) || MATERIALS[0];
   const r = parseFloat(settings.dia) / 2;
-  const grams = stats.vol / 1000 * mat.rho;
-  const meters = stats.vol / (Math.PI * r * r) / 1000;
+  const grams = vol / 1000 * mat.rho;
+  const meters = vol / (Math.PI * r * r) / 1000;
   $('#matTable').innerHTML =
     `<tr><td>Gewicht ${mat.name} (ρ ${fmt(mat.rho, 2)})</td><td>${fmt(grams, 1)} g</td></tr>` +
     `<tr><td>Filamentlänge</td><td>${fmt(meters, 2)} m</td></tr>`;
@@ -667,17 +945,18 @@ function updateInfo() {
 // =====================================================================
 //  UI wiring
 // =====================================================================
-const sheets = { bView: '#sheetView', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent' };
+const sheets = { bView: '#sheetView', bCheck: '#sheetCheck', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent' };
 function closeSheets() {
   $$('.sheet').forEach(s => s.classList.remove('open'));
   Object.keys(sheets).forEach(id => $('#' + id).classList.remove('on'));
   $('#bCut').classList.toggle('on', cutZ != null);
+  $('#bCheck').classList.toggle('on', settings.overOn || thinOn);
 }
 for (const [btn, sel] of Object.entries(sheets)) {
   $('#' + btn).onclick = () => {
     const wasOpen = $(sel).classList.contains('open');
     closeSheets();
-    if (tapMode === 'measure') setMeasureMode(false);
+    if (tapMode) setTapMode(null);
     if (!wasOpen) {
       $(sel).classList.add('open'); $('#' + btn).classList.add('on');
       if (btn === 'bOpen') refreshRecent();
@@ -687,12 +966,11 @@ for (const [btn, sel] of Object.entries(sheets)) {
   };
 }
 
-function setMeasureMode(on) {
-  tapMode = on ? 'measure' : null;
-  $('#bMeasure').classList.toggle('on', on);
-  if (!on) clearMeasure(); else { closeSheets(); toast('Zwei Punkte antippen (rastet an Ecken ein)'); }
-}
-$('#bMeasure').onclick = () => setMeasureMode(tapMode !== 'measure');
+$('#bMeasure').onclick = () => {
+  if (tapMode === 'measure') { setTapMode(null); return; }
+  closeSheets(); setTapMode('measure');
+  toast('Zwei Punkte antippen (rastet an Ecken ein)');
+};
 
 // File opening
 const openPicker = () => $('#fileInput').click();
@@ -716,11 +994,7 @@ window.addEventListener('drop', e => {
 // View sheet
 $$('[data-view]').forEach(b => (b.onclick = () => setView(b.dataset.view)));
 $('#btnFit').onclick = () => setView('iso');
-$('#tglWire').onclick = () => {
-  frontMat.wireframe = !frontMat.wireframe;
-  $('#tglWire').classList.toggle('on', frontMat.wireframe);
-  requestRender();
-};
+$('#tglWire').onclick = () => { settings.wire = !settings.wire; saveSettings(); updateWire(); };
 $('#tglEdges').onclick = () => setEdges(!settings.edges);
 $('#tglBed').onclick = () => {
   settings.bed = !settings.bed; saveSettings();
@@ -731,17 +1005,32 @@ $('#tglBed').onclick = () => {
 $('#tglOrtho').onclick = () => setOrtho(!settings.ortho);
 $('#colorPick').oninput = e => {
   settings.color = e.target.value; saveSettings();
-  frontMat.color.set(settings.color);
-  requestRender();
+  assignPartColors();
+  renderPartsList();
 };
+$('#partsAll').onclick = () => { parts.forEach(p => setPartVisible(p, true, false)); afterVisibilityChange(); };
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 $$('[data-rot]').forEach(b => (b.onclick = () =>
   rotateModel(new THREE.Quaternion().setFromAxisAngle(AXES[b.dataset.rot], Math.PI / 2))));
 $('#btnLayFlat').onclick = () => {
-  if (tapMode === 'measure') setMeasureMode(false);
-  tapMode = 'flat'; closeSheets(); toast('Jetzt auf die Fläche tippen, die unten liegen soll');
+  if (tapMode === 'flat') { setTapMode(null); return; }   // second tap cancels
+  closeSheets(); setTapMode('flat');
+  toast('Fläche antippen, die unten liegen soll');
 };
 $('#btnResetRot').onclick = () => { if (content) { content.quaternion.identity(); placeModel(); setView('iso'); } };
+
+// Check sheet: overhangs
+const showOverAngle = () => { $('#overVal').textContent = `${settings.overAngle}°`; $('#overRange').value = settings.overAngle; };
+$('#tglOver').onclick = () => setOver(!settings.overOn);
+$('#overRange').oninput = e => { settings.overAngle = +e.target.value; showOverAngle(); setOver(true); };
+$$('[data-over]').forEach(b => (b.onclick = () => { settings.overAngle = +b.dataset.over; showOverAngle(); setOver(true); }));
+
+// Check sheet: thin walls
+const showThin = () => { $('#thinVal').textContent = `${fmt(settings.thinLimit, 2)} mm`; $('#thinRange').value = settings.thinLimit; };
+$('#tglThin').onclick = () => setThin(!thinOn);
+$('#thinRange').oninput = e => { settings.thinLimit = +e.target.value; saveSettings(); showThin(); if (thinOn) updateColors(); };
+$('#thinRange').onchange = () => { if (!thinOn) setThin(true); };   // released the slider
+$$('[data-thin]').forEach(b => (b.onclick = () => { settings.thinLimit = +b.dataset.thin; saveSettings(); showThin(); setThin(true); }));
 
 // Info sheet: printer / material / diameter
 $('#printerSel').innerHTML = PRINTERS.map(p => `<option value="${p.id}">${p.name} (${p.x}×${p.y}×${p.z})</option>`).join('');
@@ -753,7 +1042,8 @@ $('#printerSel').onchange = e => {
   printer = PRINTERS.find(p => p.id === e.target.value);
   settings.printer = printer.id; saveSettings();
   buildBed();
-  if (content) { placeModel(); setView('iso'); } else setView('iso');
+  if (content) placeModel();
+  setView('iso');
 };
 $('#matSel').onchange = e => { settings.material = e.target.value; saveSettings(); updateInfo(); };
 $('#diaSel').onchange = e => { settings.dia = e.target.value; saveSettings(); updateInfo(); };
@@ -777,7 +1067,11 @@ $('#cutOff').onclick = () => { setCut(null); closeSheets(); };
 $('#tglBed').classList.toggle('on', settings.bed);
 $('#tglEdges').classList.toggle('on', settings.edges);
 $('#tglOrtho').classList.toggle('on', settings.ortho);
+$('#tglWire').classList.toggle('on', settings.wire);
+$('#tglOver').classList.toggle('on', settings.overOn);
 $('#colorPick').value = settings.color;
+showOverAngle();
+showThin();
 
 // ---------------------------------------------------------------------
 //  Misc helpers
@@ -837,4 +1131,4 @@ if ('serviceWorker' in navigator) {
 }
 
 // Expose a few things for debugging in the browser console
-window.__stlviewer = { THREE, scene, loadFile, setView, setCut };
+window.__stlviewer = { THREE, scene, loadFile, setView, setCut, get parts() { return parts; } };

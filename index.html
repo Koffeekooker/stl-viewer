@@ -84,6 +84,15 @@
     #recentList li .n small { display: block; color: var(--muted); }
     #recentList li button { background: none; border: 0; color: var(--muted); font-size: 18px; padding: 4px 8px; }
 
+    /* Parts list */
+    #partsList { list-style: none; margin: 0; padding: 0; }
+    #partsList li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+    #partsList .dot { width: 14px; height: 14px; border-radius: 50%; flex: none; }
+    #partsList .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #partsList .n small { display: block; color: var(--muted); }
+    #partsList input { width: 22px; height: 22px; accent-color: var(--accent); }
+    .hint b { color: var(--text); font-weight: 600; }
+
     /* Empty-state message in the middle of the screen */
     #empty { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; padding: 30px;
       color: var(--muted); pointer-events: none; }
@@ -112,7 +121,7 @@
 
   <div id="empty">
     <div>
-      <b>STL, 3MF oder OBJ öffnen</b>
+      <b>STL, 3MF, OBJ oder STEP öffnen</b>
       Datei wählen, oder in einer anderen App<br>„Teilen“ → „STL Viewer“ antippen.<br>
       Alles bleibt auf dem Handy.
       <br><button class="big" id="btnOpenBig">Datei öffnen</button>
@@ -120,7 +129,7 @@
   </div>
 
   <!-- Hidden file input; triggered by the open buttons -->
-  <input type="file" id="fileInput" accept=".stl,.3mf,.obj,model/stl,model/3mf,application/sla" hidden>
+  <input type="file" id="fileInput" accept=".stl,.3mf,.obj,.step,.stp,.iges,.igs,.brep,model/stl,model/3mf,application/sla,model/step,application/step" hidden>
 
   <!-- ===== Sheet: view / display ===== -->
   <div class="sheet" id="sheetView">
@@ -147,7 +156,35 @@
       <button class="chip" id="btnLayFlat">Fläche aufs Bett</button>
       <button class="chip" id="btnResetRot">Zurücksetzen</button>
     </div>
-    <p class="hint">„Fläche aufs Bett“: danach auf eine Fläche des Modells tippen.</p>
+    <p class="hint">„Fläche aufs Bett“: Drahtgitter erscheint, dann die Fläche antippen. Nochmal auf den Knopf = abbrechen.</p>
+    <div id="partsBox" style="display:none">
+      <h3 style="margin-top:14px">Teile <button class="chip" id="partsAll" style="float:right;padding:4px 10px;font-size:13px">Alle zeigen</button></h3>
+      <ul id="partsList"></ul>
+      <p class="hint">Name antippen = nur dieses Teil zeigen.</p>
+    </div>
+  </div>
+
+  <!-- ===== Sheet: checks (overhangs, thin walls) ===== -->
+  <div class="sheet" id="sheetCheck">
+    <h3>Überhänge</h3>
+    <div class="row">
+      <button class="chip" id="tglOver">Anzeigen</button>
+      <button class="chip" data-over="45">45°</button>
+      <button class="chip" data-over="65">65°</button>
+      <b id="overVal" style="margin-left:auto">45°</b>
+    </div>
+    <input type="range" id="overRange" min="20" max="85" step="1" value="45">
+    <p class="hint">Winkel von der Senkrechten. Gelb = knapp über der Grenze, Rot = fast waagerecht.
+      Flächen auf dem Bett zählen nicht. <b id="overInfo"></b></p>
+    <h3 style="margin-top:14px">Dünne Wände</h3>
+    <div class="row">
+      <button class="chip" id="tglThin">Anzeigen</button>
+      <button class="chip" data-thin="0.72">0,72</button>
+      <button class="chip" data-thin="1.35">1,35</button>
+      <b id="thinVal" style="margin-left:auto">0,72 mm</b>
+    </div>
+    <input type="range" id="thinRange" min="0.2" max="3" step="0.01" value="0.72">
+    <p class="hint">Blau = dünner als die Grenze (gemessen senkrecht zur Oberfläche). <b id="thinInfo"></b></p>
   </div>
 
   <!-- ===== Sheet: info ===== -->
@@ -191,6 +228,7 @@
   <div id="bar">
     <button id="bOpen"><span>📂</span>Dateien</button>
     <button id="bView" disabled><span>🧊</span>Ansicht</button>
+    <button id="bCheck" disabled><span>🔍</span>Prüfen</button>
     <button id="bInfo" disabled><span>📏</span>Info</button>
     <button id="bCut" disabled><span>✂️</span>Schnitt</button>
     <button id="bMeasure" disabled><span>📐</span>Messen</button>
