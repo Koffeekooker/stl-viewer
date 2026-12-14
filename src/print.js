@@ -9,7 +9,7 @@
 
 /**
  * ctx = what the module needs from the viewer:
- *   $, $$, toast, fmt, escapeHtml – helpers
+ *   $, $$, toast, fmt, escapeHtml, t – helpers (t = translate)
  *   content()        – the model group (or null)
  *   visibleParts()   – parts currently shown
  *   exportSTL()      – visible parts, current orientation, as binary STL Blob
@@ -19,7 +19,7 @@
  * Returns { open, invalidate }.
  */
 export function initPrint(ctx) {
-  const { $, $$, toast, fmt, escapeHtml } = ctx;
+  const { $, $$, toast, fmt, escapeHtml, t } = ctx;
 
   // ---------- UI: bar button + bottom sheet ----------
   const btn = document.createElement('button');
@@ -83,7 +83,7 @@ export function initPrint(ctx) {
       res = await fetch(slicer.url.replace(/\/+$/, '') + path,
         { ...options, headers: { 'X-Token': slicer.token, ...(options.headers || {}) } });
     } catch {
-      throw new Error('Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?');
+      throw new Error(t('Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?'));
     }
     if (!res.ok) {
       let msg = `${res.status}`;
@@ -106,7 +106,7 @@ export function initPrint(ctx) {
       showSetup(false);
       return true;
     } catch (e) {
-      if (!quiet) toast('Verbindung fehlgeschlagen: ' + e.message);
+      if (!quiet) toast(t('Verbindung fehlgeschlagen: {e}', { e: e.message }));
       return false;
     }
   }
@@ -121,7 +121,7 @@ export function initPrint(ctx) {
     slicer.url = $('#slUrl').value.trim();
     if (slicer.url && !/^https?:\/\//.test(slicer.url)) slicer.url = 'https://' + slicer.url;
     slicer.token = $('#slToken').value.trim();
-    if (await connect()) { save(); toast('Mit dem Mac verbunden'); }
+    if (await connect()) { save(); toast(t('Mit dem Mac verbunden')); }
   };
   $('#slCancel').onclick = () => { if (info) showSetup(false); else ctx.closeSheets(); };
   $('#slSettings').onclick = () => showSetup(true);
@@ -185,22 +185,22 @@ export function initPrint(ctx) {
     fd.append('brim', opts.brim);
     const busy = $('#busy'), t0 = Date.now();
     busy.style.display = 'grid';
-    const tick = setInterval(() => { busy.textContent = `Slicen auf dem Mac … ${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
+    const tick = setInterval(() => { busy.textContent = t('Slicen auf dem Mac … {s} s', { s: Math.round((Date.now() - t0) / 1000) }); }, 500);
     try {
       const r = lastJob = await (await api('/api/slice', { method: 'POST', body: fd })).json();
       $('#slResTable').innerHTML = [
-        ['Druckzeit', fmtTime(r.time_s)],
-        ['Filament', r.weight_g != null ? `${fmt(r.weight_g, 1)} g · ${fmt(r.length_m ?? 0, 2)} m` : '–'],
-        ['Schichten', r.layers ?? '–'],
-        ['Datei', escapeHtml(r.file)],
+        [t('Druckzeit'), fmtTime(r.time_s)],
+        [t('Filament'), r.weight_g != null ? `${fmt(r.weight_g, 1)} g · ${fmt(r.length_m ?? 0, 2)} m` : '–'],
+        [t('Schichten'), r.layers ?? '–'],
+        [t('Datei'), escapeHtml(r.file)],
       ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
       $('#slResult').style.display = 'block';
       resetPrintButton();
     } catch (e) {
-      toast('Slicen fehlgeschlagen: ' + e.message.split('\n')[0]);
+      toast(t('Slicen fehlgeschlagen: {e}', { e: e.message.split('\n')[0] }));
     } finally {
       clearInterval(tick);
-      busy.style.display = 'none'; busy.textContent = 'Lade Modell …';
+      busy.style.display = 'none'; busy.textContent = t('Lade Modell …');
     }
   };
 
@@ -211,8 +211,8 @@ export function initPrint(ctx) {
       const r = await (await api(`/api/jobs/${lastJob.job}/send`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ print }),
       })).json();
-      toast(r.started ? `Druck auf ${r.printer} gestartet` : `Auf ${r.printer} geladen`);
-    } catch (e) { toast('Senden fehlgeschlagen: ' + e.message); }
+      toast(t(r.started ? 'Druck auf {p} gestartet' : 'Auf {p} geladen', { p: r.printer }));
+    } catch (e) { toast(t('Senden fehlgeschlagen: {e}', { e: e.message })); }
   }
   $('#slSend').onclick = () => send(false);
 
@@ -220,12 +220,12 @@ export function initPrint(ctx) {
   let armTimer = null;
   function resetPrintButton() {
     clearTimeout(armTimer); armTimer = null;
-    $('#slSendPrint').textContent = 'Laden & drucken';
+    $('#slSendPrint').textContent = t('Laden & drucken');
     $('#slSendPrint').classList.remove('warn');
   }
   $('#slSendPrint').onclick = () => {
     if (!armTimer) {
-      $('#slSendPrint').textContent = 'Wirklich drucken?';
+      $('#slSendPrint').textContent = t('Wirklich drucken?');
       $('#slSendPrint').classList.add('warn');
       armTimer = setTimeout(resetPrintButton, 4000);
       return;
@@ -239,7 +239,7 @@ export function initPrint(ctx) {
       const blob = await (await api(`/api/jobs/${lastJob.job}/gcode`)).blob();
       const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: lastJob.file });
       a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    } catch (e) { toast('Download fehlgeschlagen: ' + e.message); }
+    } catch (e) { toast(t('Download fehlgeschlagen: {e}', { e: e.message })); }
   };
 
   if (slicer.url && slicer.token) connect(true);   // fetch printers quietly in the background

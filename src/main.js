@@ -20,6 +20,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
 import { initPrint } from './print.js';     // only kept in the Print Bridge build
+import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
 
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
 // With false, esbuild drops the printing code completely.
@@ -84,7 +85,8 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
 
 // German number formatting, e.g. 12,3
-const fmt = (x, d = 1) => x.toLocaleString('de-DE', { minimumFractionDigits: d, maximumFractionDigits: d });
+// Number formatting in the user's language: 12,3 (de) or 12.3 (en)
+const fmt = (x, d = 1) => x.toLocaleString(LOCALE, { minimumFractionDigits: d, maximumFractionDigits: d });
 
 // =====================================================================
 //  Scene, cameras, renderer
@@ -268,7 +270,7 @@ function collectParts(object) {
     g.computeVertexNormals(); // on non-indexed geometry this gives flat shading
     if (g.attributes.position.count) out.push({ name: o.name || o.parent?.name || '', geom: g });
   });
-  out.forEach((p, i) => (p.name ||= `Teil ${i + 1}`));
+  out.forEach((p, i) => (p.name ||= t('Teil {n}', { n: i + 1 })));
   return out;
 }
 
@@ -479,7 +481,7 @@ function updateWire() {
 function setEdges(on) {
   settings.edges = on; saveSettings();
   $('#tglEdges').classList.toggle('on', on);
-  if (on && parts.reduce((s, p) => s + p.stats.tris, 0) > 400_000) toast('Kanten bei großen Modellen dauern etwas …');
+  if (on && parts.reduce((s, p) => s + p.stats.tris, 0) > 400_000) toast(t('Kanten bei großen Modellen dauern etwas …'));
   for (const p of parts) {
     if (on && !p.edges) {
       p.edges = new THREE.LineSegments(new THREE.EdgesGeometry(p.geom, 25), edgeMat);
@@ -538,9 +540,9 @@ function updateColors() {
   }
 
   $('#overInfo').textContent = settings.overOn
-    ? `Überhangfläche: ${fmt(overArea / 100, 2)} cm²` : '';
+    ? t('Überhangfläche: {a} cm²', { a: fmt(overArea / 100, 2) }) : '';
   $('#thinInfo').textContent = thinOn && parts.some(p => p.thick)
-    ? `Zu dünn: ${fmt(thinArea / 100, 2)} cm² · dünnste Stelle ≈ ${isFinite(thinMin) ? fmt(thinMin, 2) + ' mm' : '–'}` : '';
+    ? t('Zu dünn: {a} cm² · dünnste Stelle ≈ {d}', { a: fmt(thinArea / 100, 2), d: isFinite(thinMin) ? fmt(thinMin, 2) + ' mm' : '–' }) : '';
   requestRender();
 }
 
@@ -574,15 +576,15 @@ async function computeThickness() {
   const ray = new THREE.Ray(), eps = 1e-3;
   try {
     for (const p of todo) {
-      busy.textContent = 'Wandstärken: Suchbaum …';
+      busy.textContent = t('Wandstärken: Suchbaum …');
       await new Promise(r => setTimeout(r, 20));
       const bvh = new MeshBVH(p.geom);
       const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
       const n = pos.length / 9;
       const thick = new Float32Array(n);
       let lastPaint = performance.now();
-      for (let t = 0; t < n; t++) {
-        const i = t * 9;
+      for (let tri = 0; tri < n; tri++) {
+        const i = tri * 9;
         const nx = nor[i], ny = nor[i + 1], nz = nor[i + 2];
         // start a hair inside the surface, so the ray does not hit its own triangle
         ray.origin.set(
@@ -591,10 +593,10 @@ async function computeThickness() {
           (pos[i + 2] + pos[i + 5] + pos[i + 8]) / 3 - nz * eps);
         ray.direction.set(-nx, -ny, -nz);
         const hit = bvh.raycastFirst(ray, THREE.DoubleSide);
-        thick[t] = hit ? hit.distance + eps : Infinity;   // Infinity = open mesh, ray escaped
+        thick[tri] = hit ? hit.distance + eps : Infinity;   // Infinity = open mesh, ray escaped
         // every ~60 ms give the browser a chance to repaint the progress
-        if ((t & 1023) === 0 && performance.now() - lastPaint > 60) {
-          busy.textContent = `Wandstärken prüfen … ${Math.round((done + t) / total * 100)} %`;
+        if ((tri & 1023) === 0 && performance.now() - lastPaint > 60) {
+          busy.textContent = t('Wandstärken prüfen … {p} %', { p: Math.round((done + tri) / total * 100) });
           await new Promise(r => setTimeout(r, 0));
           lastPaint = performance.now();
         }
@@ -604,7 +606,7 @@ async function computeThickness() {
     }
   } finally {
     busy.style.display = 'none';
-    busy.textContent = 'Lade Modell …';
+    busy.textContent = t('Lade Modell …');
   }
 }
 
@@ -632,9 +634,9 @@ function meshSummary(list = visibleParts()) {
     [sum('badEdges'), 'non-manifold Kante', 'non-manifold Kanten'],
     [sum('flipped'), 'Kante an verdrehter Fläche', 'Kanten an verdrehten Flächen'],
     [sum('degenerate'), 'Dreieck ohne Fläche', 'Dreiecke ohne Fläche'],
-  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n.toLocaleString('de-DE')} ${n === 1 ? one : many}`);
-  if (list.some(p => p.stats.inverted)) items.push('Flächen zeigen nach innen');
-  return items.length ? '⚠ ' + items.join(', ') : '✓ geschlossen, keine Fehler';
+  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n.toLocaleString(LOCALE)} ${t(n === 1 ? one : many)}`);
+  if (list.some(p => p.stats.inverted)) items.push(t('Flächen zeigen nach innen'));
+  return items.length ? '⚠ ' + items.join(', ') : t('✓ geschlossen, keine Fehler');
 }
 
 function setErrors(on) {
@@ -646,7 +648,7 @@ function setErrors(on) {
 
 function updateMeshInfo() {
   const unchecked = parts.some(p => p.stats.openEdges == null);
-  $('#meshInfo').textContent = !content ? '' : unchecked ? 'Sehr großes Modell – nicht geprüft.' : meshSummary();
+  $('#meshInfo').textContent = !content ? '' : unchecked ? t('Sehr großes Modell – nicht geprüft.') : meshSummary();
 }
 
 // =====================================================================
@@ -661,7 +663,7 @@ function renderPartsList() {
   parts.forEach(p => {
     const li = document.createElement('li');
     li.innerHTML = `<span class="dot" style="background:#${p.color.getHexString()}"></span>
-      <span class="n">${escapeHtml(p.name)}<small>${p.stats.tris.toLocaleString('de-DE')} Dreiecke · ${fmt(p.stats.vol / 1000, 2)} cm³</small></span>
+      <span class="n">${escapeHtml(p.name)}<small>${t('{n} Dreiecke · {v} cm³', { n: p.stats.tris.toLocaleString(LOCALE), v: fmt(p.stats.vol / 1000, 2) })}</small></span>
       <input type="checkbox" ${p.visible ? 'checked' : ''}>`;
     li.querySelector('input').onchange = e => setPartVisible(p, e.target.checked);
     li.querySelector('.n').onclick = () => {        // tap the name: show only this part
@@ -746,8 +748,8 @@ function detectFormat(name, buf) {
 function readCad(buf, format) {
   return new Promise((resolve, reject) => {
     const w = new Worker('vendor/occt/occt-import-js-worker.js');
-    w.onmessage = e => { w.terminate(); e.data?.success ? resolve(e.data) : reject(new Error(`${format.toUpperCase()} konnte nicht gelesen werden`)); };
-    w.onerror = e => { w.terminate(); reject(new Error(e.message || 'CAD-Import fehlgeschlagen')); };
+    w.onmessage = e => { w.terminate(); e.data?.success ? resolve(e.data) : reject(new Error(t('{f} konnte nicht gelesen werden', { f: format.toUpperCase() }))); };
+    w.onerror = e => { w.terminate(); reject(new Error(e.message || t('CAD-Import fehlgeschlagen'))); };
     const params = {
       linearUnit: 'millimeter',
       linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.001, // fine tessellation
@@ -765,7 +767,7 @@ function cadToGroup(result) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
     g.setIndex(m.index.array);
     const mesh = new THREE.Mesh(g);
-    mesh.name = m.name || `Körper ${i + 1}`;
+    mesh.name = m.name || t('Körper {n}', { n: i + 1 });
     group.add(mesh);
   });
   return group;
@@ -786,10 +788,10 @@ async function loadFile(blob, name, { remember = true } = {}) {
     } else if (fmtName === 'obj') {
       list = collectParts(new OBJLoader().parse(new TextDecoder().decode(buf)));
     } else {
-      $('#busy').textContent = `${fmtName.toUpperCase()} wird umgerechnet …`;
+      $('#busy').textContent = t('{f} wird umgerechnet …', { f: fmtName.toUpperCase() });
       list = collectParts(cadToGroup(await readCad(buf, fmtName)));
     }
-    if (!list.length) throw new Error('Keine Geometrie in der Datei gefunden.');
+    if (!list.length) throw new Error(t('Keine Geometrie in der Datei gefunden.'));
 
     thinOn = false; $('#tglThin').classList.remove('on');
     buildModel(list);
@@ -797,7 +799,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     const saved = await findRecent(name, blob.size);
     if (saved?.quat) content.quaternion.fromArray(saved.quat);
     currentFile = { name, size: blob.size, format: fmtName };
-    $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? ` · ${parts.length} Teile` : ''}</small>`;
+    $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? t(' · {n} Teile', { n: parts.length }) : ''}</small>`;
     document.title = `${name} – ${APP_NAME}`;
     $('#empty').style.display = 'none';
     $$('#bar button').forEach(b => (b.disabled = false));
@@ -807,9 +809,9 @@ async function loadFile(blob, name, { remember = true } = {}) {
     const bad = parts.some(p => hasMeshErrors(p.stats));
     setErrors(bad);
     updateMeshInfo();
-    if (bad) toast('Achtung – Fehler im Mesh: ' + meshSummary(parts).slice(2) + '. Markiert, Details unter „Prüfen“.', 6000);
-    else if (saved?.quat && !content.quaternion.equals(new THREE.Quaternion())) toast('Gespeicherte Ausrichtung übernommen');
-    else if (fmtName === 'obj') toast('OBJ: Achsen ggf. mit „Ausrichten“ drehen');
+    if (bad) toast(t('Achtung – Fehler im Mesh: {s}. Markiert, Details unter „Prüfen“.', { s: meshSummary(parts).slice(2) }), 6000);
+    else if (saved?.quat && !content.quaternion.equals(new THREE.Quaternion())) toast(t('Gespeicherte Ausrichtung übernommen'));
+    else if (fmtName === 'obj') toast(t('OBJ: Achsen ggf. mit „Ausrichten“ drehen'));
     if (remember) {
       render(); // draw synchronously so we can grab a thumbnail from the canvas
       const thumb = makeThumbnail();
@@ -817,10 +819,10 @@ async function loadFile(blob, name, { remember = true } = {}) {
     }
   } catch (err) {
     console.error(err);
-    toast('Fehler: ' + (err.message || err));
+    toast(t('Fehler: {e}', { e: err.message || err }));
   } finally {
     $('#busy').style.display = 'none';
-    $('#busy').textContent = 'Lade Modell …';
+    $('#busy').textContent = t('Lade Modell …');
   }
 }
 
@@ -898,13 +900,13 @@ async function refreshRecent() {
   const ul = $('#recentList');
   let list = [];
   try { list = (await allRecent()).sort((a, b) => b.date - a.date); } catch { /* ignore */ }
-  ul.innerHTML = list.length ? '' : '<li class="hint">Noch keine Dateien.</li>';
+  ul.innerHTML = list.length ? '' : `<li class="hint">${t('Noch keine Dateien.')}</li>`;
   for (const f of list) {
     const li = document.createElement('li');
     li.innerHTML = `
       ${f.thumb ? `<img src="${f.thumb}" width="48" height="48" style="border-radius:8px">` : ''}
-      <div class="n">${escapeHtml(f.name)}<small>${fmtBytes(f.size)} · ${new Date(f.date).toLocaleDateString('de-DE')}</small></div>
-      <button title="Entfernen">✕</button>`;
+      <div class="n">${escapeHtml(f.name)}<small>${fmtBytes(f.size)} · ${new Date(f.date).toLocaleDateString(LOCALE)}</small></div>
+      <button title="${t('Entfernen')}">✕</button>`;
     li.querySelector('.n').onclick = () => loadFile(f.blob, f.name);
     if (li.querySelector('img')) li.querySelector('img').onclick = () => loadFile(f.blob, f.name);
     li.querySelector('button').onclick = async () => { await tx('readwrite', s => s.delete(f.id)); refreshRecent(); };
@@ -961,7 +963,7 @@ function layFlat(hit) {
   const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
   setTapMode(null);
   rotateModel(new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1)));
-  toast('Fläche liegt auf dem Bett');
+  toast(t('Fläche liegt auf dem Bett'));
 }
 
 // =====================================================================
@@ -1015,8 +1017,8 @@ function applyCut() {
     cutPlane.constant = 1e6;                  // far away = nothing cut
   }
   const span = cut ? cut.max - cut.min : 0;
-  $('#cutLbl').textContent = cut ? CUT_LABEL[cut.axis] : 'Position';
-  $('#cutVal').textContent = cut ? `${fmt(cut.value - cut.min, 2)} mm` : 'aus';
+  $('#cutLbl').textContent = t(cut ? CUT_LABEL[cut.axis] : 'Position');
+  $('#cutVal').textContent = cut ? `${fmt(cut.value - cut.min, 2)} mm` : t('aus');
   $('#cutRange').value = cut && span > 0 ? Math.round((cut.value - cut.min) / span * 1000) : 1000;
   $$('[data-cutaxis]').forEach(b => b.classList.toggle('on', !!cut && b.dataset.cutaxis === cut.axis));
   $('#bCut').classList.toggle('on', !!cut);
@@ -1141,8 +1143,8 @@ function updateDims() {
   const fits = s.x <= printer.x && s.y <= printer.y && s.z <= printer.z;
   const fitsRot = !fits && s.y <= printer.x && s.x <= printer.y && s.z <= printer.z;
   el.innerHTML = `X ${fmt(s.x)} · Y ${fmt(s.y)} · Z ${fmt(s.z)} mm<br>` +
-    `<span class="fit ${fits || fitsRot ? 'ok' : 'bad'}">${fits ? '✓ passt' : fitsRot ? '✓ passt um 90° gedreht' : '✗ zu groß'} für ${printer.name}</span>` +
-    (parts.some(p => p.visible && hasMeshErrors(p.stats)) ? '<br><span class="fit bad">⚠ Mesh-Fehler – siehe „Prüfen“</span>' : '');
+    `<span class="fit ${fits || fitsRot ? 'ok' : 'bad'}">${t(fits ? '✓ passt für {p}' : fitsRot ? '✓ passt um 90° gedreht für {p}' : '✗ zu groß für {p}', { p: printer.name })}</span>` +
+    (parts.some(p => p.visible && hasMeshErrors(p.stats)) ? `<br><span class="fit bad">${t('⚠ Mesh-Fehler – siehe „Prüfen“')}</span>` : '');
   el.style.display = 'block';
   volumeBox.material.color.set(fits || fitsRot ? 0x3b4452 : 0xff5a5a);
 }
@@ -1156,15 +1158,15 @@ function updateInfo() {
   const open = sum('openEdges'), bad = sum('badEdges');
   const s = modelBox().getSize(new THREE.Vector3());
   const rows = [
-    ['Breite (X)', `${fmt(s.x, 2)} mm`],
-    ['Tiefe (Y)', `${fmt(s.y, 2)} mm`],
-    ['Höhe (Z)', `${fmt(s.z, 2)} mm`],
-    ['Volumen', `${fmt(vol / 1000, 2)} cm³`],
-    ['Oberfläche', `${fmt(area / 100, 1)} cm²`],
-    ['Dreiecke', tris.toLocaleString('de-DE')],
-    ['Mesh', unchecked ? 'nicht geprüft (sehr groß)' : meshSummary(vis)],
+    [t('Breite (X)'), `${fmt(s.x, 2)} mm`],
+    [t('Tiefe (Y)'), `${fmt(s.y, 2)} mm`],
+    [t('Höhe (Z)'), `${fmt(s.z, 2)} mm`],
+    [t('Volumen'), `${fmt(vol / 1000, 2)} cm³`],
+    [t('Oberfläche'), `${fmt(area / 100, 1)} cm²`],
+    [t('Dreiecke'), tris.toLocaleString(LOCALE)],
+    [t('Mesh'), unchecked ? t('nicht geprüft (sehr groß)') : meshSummary(vis)],
   ];
-  if (parts.length > 1) rows.unshift(['Teile', `${vis.length} von ${parts.length} sichtbar`]);
+  if (parts.length > 1) rows.unshift([t('Teile'), t('{v} von {n} sichtbar', { v: vis.length, n: parts.length })]);
   $('#infoTable').innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
 
   const mat = MATERIALS.find(m => m.id === settings.material) || MATERIALS[0];
@@ -1172,8 +1174,8 @@ function updateInfo() {
   const grams = vol / 1000 * mat.rho;
   const meters = vol / (Math.PI * r * r) / 1000;
   $('#matTable').innerHTML =
-    `<tr><td>Gewicht ${mat.name} (ρ ${fmt(mat.rho, 2)})</td><td>${fmt(grams, 1)} g</td></tr>` +
-    `<tr><td>Filamentlänge</td><td>${fmt(meters, 2)} m</td></tr>`;
+    `<tr><td>${t('Gewicht {m} (ρ {r})', { m: mat.name, r: fmt(mat.rho, 2) })}</td><td>${fmt(grams, 1)} g</td></tr>` +
+    `<tr><td>${t('Filamentlänge')}</td><td>${fmt(meters, 2)} m</td></tr>`;
 }
 
 // =====================================================================
@@ -1181,7 +1183,7 @@ function updateInfo() {
 // =====================================================================
 if (__PRINT__) {
   printApi = initPrint({
-    $, $$, toast, fmt, escapeHtml, closeSheets,
+    $, $$, toast, fmt, escapeHtml, closeSheets, t,
     content: () => content,
     visibleParts,
     exportSTL: exportVisibleSTL,
@@ -1220,7 +1222,7 @@ for (const [btn, sel] of Object.entries(sheets)) {
 $('#bMeasure').onclick = () => {
   if (tapMode === 'measure') { setTapMode(null); return; }
   closeSheets(); setTapMode('measure');
-  toast('Zwei Punkte antippen (rastet an Ecken ein)');
+  toast(t('Zwei Punkte antippen (rastet an Ecken ein)'));
 };
 
 // File opening
@@ -1266,7 +1268,7 @@ $$('[data-rot]').forEach(b => (b.onclick = () =>
 $('#btnLayFlat').onclick = () => {
   if (tapMode === 'flat') { setTapMode(null); return; }   // second tap cancels
   closeSheets(); setTapMode('flat');
-  toast('Fläche antippen, die unten liegen soll');
+  toast(t('Fläche antippen, die unten liegen soll'));
 };
 $('#btnResetRot').onclick = () => {
   if (!content) return;
@@ -1279,7 +1281,7 @@ $('#btnSaveStl').onclick = () => {
     { href: URL.createObjectURL(exportVisibleSTL()), download: `${base}_ausgerichtet.stl` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  toast('STL in „Downloads“ gespeichert');
+  toast(t('STL in „Downloads“ gespeichert'));
 };
 $('#tglErrors').onclick = () => setErrors(!errorsOn);
 
@@ -1360,6 +1362,9 @@ function escapeHtml(s) {
 //  Start-up
 // =====================================================================
 $$('.appname').forEach(e => (e.textContent = APP_NAME));
+startTranslating();                        // fixed texts in the page -> chosen language
+$('#langSel').value = savedLang();
+$('#langSel').onchange = e => setLang(e.target.value);
 document.title = APP_NAME;
 buildBed();
 resize();
@@ -1381,8 +1386,8 @@ refreshRecent();
         const name = decodeURIComponent(res.headers.get('X-File-Name') || 'geteilt.stl');
         await loadFile(await res.blob(), name);
         await cache.delete('shared-file');
-      } else toast('Geteilte Datei nicht gefunden');
-    } catch (e) { toast('Teilen fehlgeschlagen: ' + e.message); }
+      } else toast(t('Geteilte Datei nicht gefunden'));
+    } catch (e) { toast(t('Teilen fehlgeschlagen: {e}', { e: e.message })); }
   }
 })();
 if ('launchQueue' in window) {
@@ -1418,7 +1423,7 @@ async function showAppVersion() {
       v = (await caches.keys()).filter(k => k.startsWith(CACHE_PREFIX + '-') && k !== SHARE_CACHE).sort().pop() || null;
     } catch { /* ignore */ }
   }
-  $('#appVersion').textContent = `${APP_NAME} · Version ${v ? v.replace(CACHE_PREFIX + '-', '') : '–'}`;
+  $('#appVersion').textContent = `${APP_NAME} · ${t('Version')} ${v ? v.replace(CACHE_PREFIX + '-', '') : '–'}`;
 }
 showAppVersion();
 
