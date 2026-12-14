@@ -22,6 +22,7 @@ Print-Bridge-Variante eingebaut (`__PRINT__` beim Bauen); der STL Viewer enthäl
 - `index.html` – Oberfläche (HTML + CSS), für beide Apps gleich
 - `src/main.js` – gesamte Viewer-Logik (kommentiert)
 - `src/print.js` – Drucken (nur Print Bridge)
+- `src/repair.js` – Mesh-Reparatur (Löcher schließen, Flächen drehen, Körper trennen, Müll-Dreiecke entfernen)
 - `src/i18n.js` – Sprachen (Deutsch/Englisch, wie im Filament Tracker: der deutsche Text ist der Schlüssel)
 - `vendor/occt/` – OpenCascade als WebAssembly (occt-import-js, LGPL) für STEP/IGES
 - `sw.js` – Service Worker (offline + Teilen-Ziel), eigener Cache-Präfix pro App

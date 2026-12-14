@@ -21,6 +21,7 @@ import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
 import { initPrint } from './print.js';     // only kept in the Print Bridge build
 import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
+import { repairMesh } from './repair.js';
 
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
 // With false, esbuild drops the printing code completely.
@@ -644,6 +645,66 @@ function setErrors(on) {
   for (const p of parts) p.errors.visible = on && p.visible;
   $('#tglErrors').classList.toggle('on', on);
   updateColors();
+}
+
+/** "Reparieren": repair every part that has errors, swap in the new
+ *  geometry and report what was done (see repair.js). */
+async function repairModel() {
+  const todo = parts.filter(p => hasMeshErrors(p.stats));
+  if (!todo.length) { toast(t('Keine Fehler gefunden – nichts zu reparieren.')); return; }
+  if (todo.some(p => p.stats.tris > 1_500_000)) { toast(t('Modell zu groß für die Reparatur am Handy.')); return; }
+  $('#busy').textContent = t('Repariere Mesh …');
+  $('#busy').style.display = 'grid';
+  await new Promise(r => setTimeout(r, 30));
+  const sum = { removed: 0, separated: 0, flipped: 0, holes: 0, holesLeft: 0 };
+  try {
+    for (const p of todo) {
+      const { positions, report } = repairMesh(p.geom.attributes.position.array);
+      for (const k in sum) sum[k] += report[k];
+      replaceGeometry(p, positions);
+    }
+  } catch (e) {
+    console.error(e);
+    toast(t('Reparatur fehlgeschlagen: {e}', { e: e.message }));
+    return;
+  } finally {
+    $('#busy').style.display = 'none'; $('#busy').textContent = t('Lade Modell …');
+  }
+  currentFile.repaired = true;
+  const done = [
+    [sum.holes, 'Loch geschlossen', 'Löcher geschlossen'],
+    [sum.flipped, 'Fläche gedreht', 'Flächen gedreht'],
+    [sum.removed, 'Dreieck entfernt', 'Dreiecke entfernt'],
+    [sum.separated, 'Kante getrennt', 'Kanten getrennt'],
+  ].filter(([n]) => n > 0).map(([n, one, many]) => `${n.toLocaleString(LOCALE)} ${t(n === 1 ? one : many)}`);
+  const left = parts.some(p => hasMeshErrors(p.stats));
+  setErrors(left);
+  updateMeshInfo();
+  updateDims();
+  updateInfo();
+  modelChanged();
+  toast(t('Repariert: {s}', { s: done.join(', ') || '–' }) + ' – ' +
+        (left ? t('noch übrig: {s}', { s: meshSummary(parts).slice(2) }) : t('keine Fehler mehr.')), 7000);
+}
+
+/** Put new triangles into a part (keeps colour, visibility, position). */
+function replaceGeometry(p, positions) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  g.computeVertexNormals();
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(positions.length), 3));
+  for (const m of [p.front, p.back, p.wire]) m.geometry = g;
+  p.geom.boundsTree = null;
+  p.geom.dispose();
+  p.geom = g;
+  p.thick = null;                                   // wall thickness must be measured again
+  p.stats = computeStats(g);
+  p.errors.traverse(o => o.geometry?.dispose());
+  content.remove(p.errors);
+  p.errors = makeErrorMarkers(p.stats);
+  content.add(p.errors);
+  if (p.edges) { p.edges.geometry.dispose(); p.edges.geometry = new THREE.EdgesGeometry(g, 25); }
+  if (thinOn) { thinOn = false; $('#tglThin').classList.remove('on'); }
 }
 
 function updateMeshInfo() {
@@ -1277,13 +1338,15 @@ $('#btnResetRot').onclick = () => {
 $('#btnSaveStl').onclick = () => {
   if (!content) return;
   const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
+  const suffix = currentFile?.repaired ? '_repariert' : '_ausgerichtet';
   const a = Object.assign(document.createElement('a'),
-    { href: URL.createObjectURL(exportVisibleSTL()), download: `${base}_ausgerichtet.stl` });
+    { href: URL.createObjectURL(exportVisibleSTL()), download: `${base}${suffix}.stl` });
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   toast(t('STL in „Downloads“ gespeichert'));
 };
 $('#tglErrors').onclick = () => setErrors(!errorsOn);
+$('#btnRepair').onclick = repairModel;
 
 // Check sheet: overhangs
 const showOverAngle = () => { $('#overVal').textContent = `${settings.overAngle}°`; $('#overRange').value = settings.overAngle; };

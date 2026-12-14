@@ -82,6 +82,20 @@ export const I18N = {
     'nicht geprüft (sehr groß)': 'not checked (very large)',
     'Achtung – Fehler im Mesh: {s}. Markiert, Details unter „Prüfen“.': 'Warning – mesh errors: {s}. Highlighted, details under “Check”.',
     '⚠ Mesh-Fehler – siehe „Prüfen“': '⚠ Mesh errors – see “Check”',
+    'Reparieren': 'Repair',
+    '„Reparieren“ ändert nur die Anzeige hier – die Originaldatei bleibt. Ergebnis mit „Als STL speichern“ (Ansicht) sichern.':
+      '“Repair” only changes the model shown here – the original file stays. Keep the result with “Save as STL” (View).',
+    'Keine Fehler gefunden – nichts zu reparieren.': 'No errors found – nothing to repair.',
+    'Modell zu groß für die Reparatur am Handy.': 'Model too large to repair on the phone.',
+    'Repariere Mesh …': 'Repairing mesh …',
+    'Reparatur fehlgeschlagen: {e}': 'Repair failed: {e}',
+    'Loch geschlossen': 'hole closed', 'Löcher geschlossen': 'holes closed',
+    'Fläche gedreht': 'face flipped', 'Flächen gedreht': 'faces flipped',
+    'Dreieck entfernt': 'triangle removed', 'Dreiecke entfernt': 'triangles removed',
+    'Kante getrennt': 'edge separated', 'Kanten getrennt': 'edges separated',
+    'Repariert: {s}': 'Repaired: {s}',
+    'noch übrig: {s}': 'still left: {s}',
+    'keine Fehler mehr.': 'no errors left.',
 
     // --- info sheet ---
     'Modell': 'Model',
