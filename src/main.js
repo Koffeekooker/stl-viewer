@@ -24,7 +24,8 @@ import { initPrint } from './print.js';     // only kept in the Print Bridge bui
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
 // With false, esbuild drops the printing code completely.
 const APP_NAME = __PRINT__ ? 'Print Bridge' : 'STL Viewer';
-const SHARE_CACHE = __PRINT__ ? 'printbridge-shared' : 'stlviewer-shared';
+const CACHE_PREFIX = __PRINT__ ? 'printbridge' : 'stlviewer';
+const SHARE_CACHE = CACHE_PREFIX + '-shared';
 let printApi = null;                         // set in the Print Bridge build
 const modelChanged = () => printApi?.invalidate();   // slice results get stale
 
@@ -1156,7 +1157,31 @@ if ('launchQueue' in window) {
 // Register the service worker (offline + share target)
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW failed', e));
+  navigator.serviceWorker.addEventListener('controllerchange', showAppVersion);
 }
+
+/** Which version is really running on this phone: ask the service worker
+ *  for its cache name (e.g. "stlviewer-v5" -> "v5"), fall back to the
+ *  cache storage. Shown at the bottom of the Info sheet. */
+async function showAppVersion() {
+  let v = null;
+  const ctrl = navigator.serviceWorker?.controller;
+  if (ctrl) {
+    v = await new Promise(resolve => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = e => resolve(e.data);
+      ctrl.postMessage('version', [ch.port2]);
+      setTimeout(() => resolve(null), 1000);
+    });
+  }
+  if (!v && 'caches' in window) {
+    try {
+      v = (await caches.keys()).filter(k => k.startsWith(CACHE_PREFIX + '-') && k !== SHARE_CACHE).sort().pop() || null;
+    } catch { /* ignore */ }
+  }
+  $('#appVersion').textContent = `${APP_NAME} · Version ${v ? v.replace(CACHE_PREFIX + '-', '') : '–'}`;
+}
+showAppVersion();
 
 // Expose a few things for debugging in the browser console
 window.__stlviewer = { THREE, scene, loadFile, setView, setCut, get parts() { return parts; } };

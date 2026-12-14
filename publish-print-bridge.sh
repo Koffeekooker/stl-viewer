@@ -12,9 +12,11 @@ cp index.html "$T/index.html"
 mkdir -p "$T/vendor" && cp -r vendor/occt "$T/vendor/"
 
 # Service worker: own cache prefix, version = hash of the app files
+# Version = viewer version + short hash, e.g. "v5-6e6f8ab3"
+VIEWER_V=$(sed -n "s/.*const VERSION = PREFIX + '-\(v[0-9]*\)'.*/\1/p" sw.js)
 HASH=$(cat "$T/app.js" index.html | sha1sum | cut -c1-8)
 sed -e "s/const PREFIX = 'stlviewer';/const PREFIX = 'printbridge';/" \
-    -e "s/const VERSION = PREFIX + '-v[0-9]*';.*/const VERSION = PREFIX + '-$HASH';   \/\/ set by publish-print-bridge.sh/" \
+    -e "s/const VERSION = PREFIX + '-v[0-9]*';.*/const VERSION = PREFIX + '-$VIEWER_V-$HASH';   \/\/ set by publish-print-bridge.sh/" \
     sw.js > "$T/sw.js"
 
 # Manifest: same features, other name (icons stay those of print-bridge)
@@ -22,4 +24,4 @@ sed -e 's/"name": "STL Viewer"/"name": "Print Bridge"/' \
     -e 's/"short_name": "STL Viewer"/"short_name": "Print Bridge"/' \
     -e 's/"description": "[^"]*"/"description": "STL-Viewer mit Drucken: auf dem Mac mit OrcaSlicer slicen und an die eigenen Drucker senden."/' \
     manifest.webmanifest > "$T/manifest.webmanifest"
-echo "Print Bridge built into $T (cache version printbridge-$HASH)"
+echo "Print Bridge built into $T (version $VIEWER_V-$HASH)"
