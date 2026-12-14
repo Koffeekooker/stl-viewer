@@ -145,6 +145,7 @@ function resize() {
   perspCam.aspect = w / h;
   perspCam.updateProjectionMatrix();
   updateOrthoFrustum();
+  if (typeof updateViewOffset === 'function') updateViewOffset();
   requestRender();
 }
 window.addEventListener('resize', resize);
@@ -616,11 +617,13 @@ async function setThin(on) {
   thinOn = on && !!content;
   $('#tglThin').classList.toggle('on', thinOn);
   updateColors();
+  updateActive();
 }
 function setOver(on) {
   settings.overOn = on; saveSettings();
   $('#tglOver').classList.toggle('on', on);
   updateColors();
+  updateActive();
 }
 
 // =====================================================================
@@ -645,6 +648,7 @@ function setErrors(on) {
   for (const p of parts) p.errors.visible = on && p.visible;
   $('#tglErrors').classList.toggle('on', on);
   updateColors();
+  updateActive();
 }
 
 /** "Reparieren": repair every part that has errors, swap in the new
@@ -671,6 +675,7 @@ async function repairModel() {
     $('#busy').style.display = 'none'; $('#busy').textContent = t('Lade Modell …');
   }
   currentFile.repaired = true;
+  repairTried = true;
   const done = [
     [sum.holes, 'Loch geschlossen', 'Löcher geschlossen'],
     [sum.flipped, 'Fläche gedreht', 'Flächen gedreht'],
@@ -683,6 +688,7 @@ async function repairModel() {
   updateDims();
   updateInfo();
   modelChanged();
+  updateMeshBanner();
   toast(t('Repariert: {s}', { s: done.join(', ') || '–' }) + ' – ' +
         (left ? t('noch übrig: {s}', { s: meshSummary(parts).slice(2) }) : t('keine Fehler mehr.')), 7000);
 }
@@ -771,8 +777,12 @@ function setView(name = 'iso') {
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   const r = Math.max(sphere.radius, 1);
   // Use the narrower of the two field-of-view angles (portrait phones!)
-  const vFov = THREE.MathUtils.degToRad(perspCam.fov);
-  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * perspCam.aspect);
+  // fit into the part of the screen that is not covered by an open sheet
+  const { x: sx, y: sy } = viewShift();
+  const visW = Math.max(0.3, 1 - 2 * sx / container.clientWidth);
+  const visH = Math.max(0.3, 1 - 2 * sy / container.clientHeight);
+  const vFov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(perspCam.fov) / 2) * visH);
+  const hFov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(perspCam.fov) / 2) * perspCam.aspect * visW);
   const dist = (r / Math.sin(Math.min(vFov, hFov) / 2)) * 1.05;
 
   controls.target.copy(sphere.center);
@@ -870,7 +880,11 @@ async function loadFile(blob, name, { remember = true } = {}) {
     const bad = parts.some(p => hasMeshErrors(p.stats));
     setErrors(bad);
     updateMeshInfo();
-    if (bad) toast(t('Achtung – Fehler im Mesh: {s}. Markiert, Details unter „Prüfen“.', { s: meshSummary(parts).slice(2) }), 6000);
+    undoStack.length = 0; $('#btnUndo').disabled = true;
+    bannerHidden = false; repairTried = false;
+    updateMeshBanner();
+    updateActive();
+    if (bad) { /* the banner says it */ }
     else if (saved?.quat && !content.quaternion.equals(new THREE.Quaternion())) toast(t('Gespeicherte Ausrichtung übernommen'));
     else if (fmtName === 'obj') toast(t('OBJ: Achsen ggf. mit „Ausrichten“ drehen'));
     if (remember) {
@@ -973,6 +987,15 @@ async function refreshRecent() {
     li.querySelector('button').onclick = async () => { await tx('readwrite', s => s.delete(f.id)); refreshRecent(); };
     ul.appendChild(li);
   }
+  // start screen: the last 6 files as tiles
+  const tiles = $('#emptyRecent');
+  tiles.innerHTML = '';
+  for (const f of list.slice(0, 6)) {
+    const b = document.createElement('button');
+    b.innerHTML = `${f.thumb ? `<img src="${f.thumb}" alt="">` : '<img alt="">'}<span>${escapeHtml(f.name)}</span>`;
+    b.onclick = () => loadFile(f.blob, f.name);
+    tiles.appendChild(b);
+  }
 }
 
 // =====================================================================
@@ -1013,6 +1036,7 @@ function exportVisibleSTL() {
 // =====================================================================
 function rotateModel(q) {
   if (!content) return;
+  pushUndo();
   content.quaternion.premultiply(q);
   placeModel();
   setView('iso');
@@ -1082,7 +1106,7 @@ function applyCut() {
   $('#cutVal').textContent = cut ? `${fmt(cut.value - cut.min, 2)} mm` : t('aus');
   $('#cutRange').value = cut && span > 0 ? Math.round((cut.value - cut.min) / span * 1000) : 1000;
   $$('[data-cutaxis]').forEach(b => b.classList.toggle('on', !!cut && b.dataset.cutaxis === cut.axis));
-  $('#bCut').classList.toggle('on', !!cut);
+  updateActive();
   requestRender();
 }
 
@@ -1167,6 +1191,7 @@ function setTapMode(mode) {
   $('#bMeasure').classList.toggle('on', mode === 'measure');
   $('#btnLayFlat').classList.toggle('on', mode === 'flat');
   updateWire();   // the wireframe helps to pick the right face for "lay flat"
+  updateActive();
 }
 
 renderer.domElement.addEventListener('pointerdown', e => {
@@ -1257,28 +1282,216 @@ if (__PRINT__) {
     },
   });
 }
-const sheets = { bView: '#sheetView', bCheck: '#sheetCheck', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent' };
+// Bottom bar: one sheet per working step. Info and settings are opened
+// from the top (dimensions badge, ⚙ button).
+const sheets = { bOpen: '#sheetFile', bView: '#sheetView', bOrient: '#sheetOrient', bCheck: '#sheetCheck' };
 if (__PRINT__) sheets.bPrint = '#sheetPrint';
+
 function closeSheets() {
   $$('.sheet').forEach(s => s.classList.remove('open'));
   Object.keys(sheets).forEach(id => $('#' + id).classList.remove('on'));
-  $('#bCut').classList.toggle('on', !!cut);
-  $('#bCheck').classList.toggle('on', settings.overOn || thinOn);
+  updateViewOffset();
 }
-for (const [btn, sel] of Object.entries(sheets)) {
-  $('#' + btn).onclick = () => {
-    const wasOpen = $(sel).classList.contains('open');
-    closeSheets();
-    if (tapMode) setTapMode(null);
-    if (!wasOpen) {
-      $(sel).classList.add('open'); $('#' + btn).classList.add('on');
-      if (btn === 'bOpen') refreshRecent();
-      if (btn === 'bInfo') updateInfo();
-      if (btn === 'bCut' && !cut && content) setCutAxis('z', 1);   // start: Z, nothing cut yet
-      if (btn === 'bPrint') printApi.open();
+/** Open a sheet (or close it if it is already open). */
+function openSheet(sel, btn) {
+  const wasOpen = $(sel).classList.contains('open');
+  closeSheets();
+  if (tapMode) setTapMode(null);
+  if (wasOpen) return;
+  $(sel).classList.add('open');
+  if (btn) $('#' + btn).classList.add('on');
+  if (sel === '#sheetFile') refreshRecent();
+  if (sel === '#sheetInfo') updateInfo();
+  if (sel === '#sheetPrint') printApi.open();
+  updateViewOffset();
+}
+for (const [btn, sel] of Object.entries(sheets)) $('#' + btn).onclick = () => openSheet(sel, btn);
+$('#dims').onclick = () => openSheet('#sheetInfo');
+$('#btnSettings').onclick = () => openSheet('#sheetSettings');
+
+// Tabs in "Prüfen": Mesh · Überhang · Wände · Schnitt
+function showTab(tab) {
+  $$('#checkTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
+  $$('#sheetCheck .pane').forEach(p => p.classList.toggle('on', p.dataset.pane === tab));
+  updateViewOffset();      // the sheet height changes with the tab
+}
+$$('#checkTabs button').forEach(b => (b.onclick = () => showTab(b.dataset.tab)));
+showTab('mesh');
+
+// ---------------------------------------------------------------------
+//  Keep the model visible: while a sheet is open, the camera image is
+//  shifted so the model sits in the free area above the sheet (portrait)
+//  or left of it (landscape, sheets on the right).
+// ---------------------------------------------------------------------
+const landscape = () => matchMedia('(orientation: landscape) and (max-height: 600px)').matches;
+function viewShift() {
+  const open = $('.sheet.open');
+  if (!open) return { x: 0, y: 0 };
+  return landscape() ? { x: open.offsetWidth / 2, y: 0 }
+                     : { x: 0, y: (open.offsetHeight + $('#bar').offsetHeight) / 2 };
+}
+function updateViewOffset() {
+  const w = container.clientWidth, h = container.clientHeight, { x, y } = viewShift();
+  for (const cam of [perspCam, orthoCam]) {
+    if (x || y) cam.setViewOffset(w, h, x, y, w, h); else cam.clearViewOffset();
+  }
+  requestRender();
+}
+
+// ---------------------------------------------------------------------
+//  Active-mode chips (top right): everything that is switched on, one tap = off
+// ---------------------------------------------------------------------
+function updateActive() {
+  const items = [];
+  if (content) {
+    if (cut) items.push([t('Schnitt {a}', { a: cut.axis === 'view' ? t('Ansicht') : cut.axis.toUpperCase() }), () => setCut(null)]);
+    if (settings.overOn) items.push([t('Überhang {n}°', { n: settings.overAngle }), () => setOver(false)]);
+    if (thinOn) items.push([t('Wände < {d} mm', { d: fmt(settings.thinLimit, 2) }), () => setThin(false)]);
+    if (errorsOn) items.push([t('Mesh-Fehler markiert'), () => setErrors(false)]);
+    if (tapMode === 'measure') items.push([t('Messen'), () => setTapMode(null)]);
+    if (tapMode === 'flat') items.push([t('Fläche aufs Bett'), () => setTapMode(null)]);
+  }
+  const bar = $('#activeBar');
+  bar.innerHTML = '';
+  for (const [label, off] of items) {
+    const b = document.createElement('button');
+    b.innerHTML = `${escapeHtml(label)}<b>✕</b>`;
+    b.onclick = off;
+    bar.appendChild(b);
+  }
+}
+
+// ---------------------------------------------------------------------
+//  Persistent mesh warning with a repair button
+// ---------------------------------------------------------------------
+let bannerHidden = false, repairTried = false;
+function updateMeshBanner() {
+  const bad = content && parts.some(p => hasMeshErrors(p.stats));
+  $('#meshBanner').classList.toggle('show', !!bad && !bannerHidden);
+  if (!bad) return;
+  const s = meshSummary(parts).slice(2);
+  $('#meshBannerText').textContent = repairTried ? t('Nicht automatisch reparierbar: {s}', { s }) : t('Mesh-Fehler: {s}', { s });
+  $('#bannerRepair').style.display = repairTried ? 'none' : '';
+}
+$('#bannerRepair').onclick = () => repairModel();
+$('#bannerClose').onclick = () => { bannerHidden = true; updateMeshBanner(); };
+
+// ---------------------------------------------------------------------
+//  Undo for orientation changes
+// ---------------------------------------------------------------------
+const undoStack = [];
+function pushUndo() {
+  undoStack.push(content.quaternion.clone());
+  if (undoStack.length > 30) undoStack.shift();
+  $('#btnUndo').disabled = false;
+}
+$('#btnUndo').onclick = () => {
+  const q = undoStack.pop();
+  $('#btnUndo').disabled = !undoStack.length;
+  if (!q || !content) return;
+  content.quaternion.copy(q);
+  placeModel(); setView('iso'); saveOrientation();
+};
+
+// ---------------------------------------------------------------------
+//  "Beste Lage": try the big flat faces (and the 6 axis directions) as
+//  bottom face and take the one with the least overhang area (same limit
+//  as the overhang check). Ties: more contact with the bed wins.
+// ---------------------------------------------------------------------
+async function bestOrientation() {
+  if (!content) return;
+  $('#busy').textContent = t('Suche beste Lage …');
+  $('#busy').style.display = 'grid';
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const vis = visibleParts();
+    const total = vis.reduce((s, p) => s + p.stats.tris, 0);
+    const step = Math.max(1, Math.ceil(total / 400_000));    // sample very large meshes
+    // 1) candidate directions: normals of large flat areas (normals rounded to ~3°)
+    const buckets = new Map();
+    for (const p of vis) {
+      const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
+      for (let i = 0; i < pos.length; i += 9 * step) {
+        const a = triArea(pos, i);
+        const key = [nor[i], nor[i + 1], nor[i + 2]].map(v => Math.round(v * 20)).join(',');
+        const b = buckets.get(key) || { x: 0, y: 0, z: 0, a: 0 };
+        b.x += nor[i] * a; b.y += nor[i + 1] * a; b.z += nor[i + 2] * a; b.a += a;
+        buckets.set(key, b);
+      }
     }
-  };
+    const dirs = [...buckets.values()].sort((u, v) => v.a - u.a).slice(0, 15)
+      .map(b => new THREE.Vector3(b.x, b.y, b.z).normalize());
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) dirs.push(new THREE.Vector3(...d));
+    const down = new THREE.Vector3(0, 0, -1);
+    const candidates = [content.quaternion.clone(), ...dirs.map(d => new THREE.Quaternion().setFromUnitVectors(d, down))];
+
+    // 2) score every candidate
+    const sinL = Math.sin(THREE.MathUtils.degToRad(settings.overAngle));
+    const m = new THREE.Matrix4();
+    const score = q => {
+      m.makeRotationFromQuaternion(q);
+      const e = m.elements, zr = (x, y, z) => e[2] * x + e[6] * y + e[10] * z;   // rotated z only
+      let minZ = Infinity;
+      for (const p of vis) {
+        const pos = p.geom.attributes.position.array;
+        for (let i = 0; i < pos.length; i += 3) minZ = Math.min(minZ, zr(pos[i], pos[i + 1], pos[i + 2]));
+      }
+      let over = 0, bed = 0;
+      for (const p of vis) {
+        const pos = p.geom.attributes.position.array, nor = p.geom.attributes.normal.array;
+        for (let i = 0; i < pos.length; i += 9 * step) {
+          const nz = zr(nor[i], nor[i + 1], nor[i + 2]);
+          if (nz >= -sinL) continue;                       // not an overhang
+          const onBed = zr(pos[i], pos[i + 1], pos[i + 2]) - minZ < 0.05 &&
+                        zr(pos[i + 3], pos[i + 4], pos[i + 5]) - minZ < 0.05 &&
+                        zr(pos[i + 6], pos[i + 7], pos[i + 8]) - minZ < 0.05;
+          if (onBed) bed += triArea(pos, i); else over += triArea(pos, i);
+        }
+      }
+      return { over: over * step, value: over - 0.05 * bed };
+    };
+    const results = candidates.map(q => ({ q, ...score(q) }));
+    const current = results[0];
+    const best = results.reduce((a, b) => (b.value < a.value - 1e-6 ? b : a));
+    if (best === current) {
+      toast(t('Die aktuelle Lage ist schon die beste (Überhang {a} cm²).', { a: fmt(current.over / 100, 2) }));
+      return;
+    }
+    pushUndo();
+    content.quaternion.copy(best.q);
+    placeModel(); setView('iso'); saveOrientation();
+    toast(t('Beste Lage: Überhang {a} cm² (vorher {b} cm²)', { a: fmt(best.over / 100, 2), b: fmt(current.over / 100, 2) }), 5000);
+  } finally {
+    $('#busy').style.display = 'none'; $('#busy').textContent = t('Lade Modell …');
+  }
 }
+$('#btnBest').onclick = bestOrientation;
+
+// ---------------------------------------------------------------------
+//  Save / share the model as it is shown
+// ---------------------------------------------------------------------
+function exportName() {
+  const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
+  return `${base}${currentFile?.repaired ? '_repariert' : '_ausgerichtet'}.stl`;
+}
+function downloadSTL() {
+  const a = Object.assign(document.createElement('a'),
+    { href: URL.createObjectURL(exportVisibleSTL()), download: exportName() });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+$('#btnShare').onclick = async () => {
+  if (!content) return;
+  const file = new File([exportVisibleSTL()], exportName(), { type: 'model/stl' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: file.name }); }
+    catch (e) { if (e.name !== 'AbortError') toast(t('Teilen fehlgeschlagen: {e}', { e: e.message })); }
+  } else {
+    // Chrome on Android only shares images, PDFs, text … – not STL files
+    downloadSTL();
+    toast(t('Der Browser kann STL-Dateien nicht direkt teilen – liegt jetzt in „Downloads“, von dort teilen.'), 6000);
+  }
+};
 
 $('#bMeasure').onclick = () => {
   if (tapMode === 'measure') { setTapMode(null); return; }
@@ -1333,16 +1546,12 @@ $('#btnLayFlat').onclick = () => {
 };
 $('#btnResetRot').onclick = () => {
   if (!content) return;
+  pushUndo();
   content.quaternion.identity(); placeModel(); setView('iso'); saveOrientation();
 };
 $('#btnSaveStl').onclick = () => {
   if (!content) return;
-  const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
-  const suffix = currentFile?.repaired ? '_repariert' : '_ausgerichtet';
-  const a = Object.assign(document.createElement('a'),
-    { href: URL.createObjectURL(exportVisibleSTL()), download: `${base}${suffix}.stl` });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  downloadSTL();
   toast(t('STL in „Downloads“ gespeichert'));
 };
 $('#tglErrors').onclick = () => setErrors(!errorsOn);
@@ -1427,6 +1636,7 @@ function escapeHtml(s) {
 $$('.appname').forEach(e => (e.textContent = APP_NAME));
 startTranslating();                        // fixed texts in the page -> chosen language
 $('#langSel').value = savedLang();
+$('#btnUndo').disabled = true;
 $('#langSel').onchange = e => setLang(e.target.value);
 document.title = APP_NAME;
 buildBed();

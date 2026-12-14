@@ -17,6 +17,34 @@ const LANG_KEY = 'stlviewer.lang';
 export const I18N = {
   en: {
     // --- top, empty screen, bottom bar ---
+    'Einstellungen': 'Settings',
+    'Modellfarbe': 'Model colour',
+    'Kamera': 'Camera',
+    'Darstellung': 'Display',
+    'Teilen …': 'Share …',
+    'Gespeichert und geteilt wird das Modell so, wie es hier liegt – ausgerichtet, repariert, nur sichtbare Teile. Die Originaldatei bleibt unverändert.':
+      'The model is saved and shared as it is shown here – oriented, repaired, visible parts only. The original file stays unchanged.',
+    'Beste Lage': 'Best orientation',
+    '↶ Rückgängig': '↶ Undo',
+    'Lage zurücksetzen': 'Reset orientation',
+    '„Beste Lage“ sucht die Lage mit der kleinsten Überhangfläche (Grenze wie unter Prüfen → Überhang). „Fläche aufs Bett“: Drahtgitter erscheint, dann die Fläche antippen. Die Lage wird pro Datei gemerkt.':
+      '“Best orientation” looks for the position with the least overhang area (limit as under Check → Overhang). “Face on bed”: a wireframe appears, then tap the face. The orientation is remembered per file.',
+    'Überhang': 'Overhang',
+    'Schnitt aus': 'Section off',
+    '„Reparieren“ ändert nur das Modell hier – die Originaldatei bleibt. Ergebnis über Datei → „Als STL speichern“ sichern.':
+      '“Repair” only changes the model here – the original file stays. Keep the result via File → “Save as STL”.',
+    'Ausblenden': 'Hide',
+    'Schnitt {a}': 'Section {a}',
+    'Überhang {n}°': 'Overhang {n}°',
+    'Wände < {d} mm': 'Walls < {d} mm',
+    'Mesh-Fehler markiert': 'Mesh errors shown',
+    'Mesh-Fehler: {s}': 'Mesh errors: {s}',
+    'Nicht automatisch reparierbar: {s}': 'Not repairable automatically: {s}',
+    'Suche beste Lage …': 'Searching best orientation …',
+    'Die aktuelle Lage ist schon die beste (Überhang {a} cm²).': 'The current orientation is already the best (overhang {a} cm²).',
+    'Beste Lage: Überhang {a} cm² (vorher {b} cm²)': 'Best orientation: overhang {a} cm² (before {b} cm²)',
+    'Der Browser kann STL-Dateien nicht direkt teilen – liegt jetzt in „Downloads“, von dort teilen.':
+      'The browser cannot share STL files directly – it is now in “Downloads”, share it from there.',
     'Keine Datei geöffnet': 'No file open',
     'Einpassen': 'Fit',
     'STL, 3MF, OBJ oder STEP öffnen': 'Open STL, 3MF, OBJ or STEP',
