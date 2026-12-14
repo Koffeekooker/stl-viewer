@@ -363,7 +363,6 @@ function placeModel() {
   content.position.set(printer.x / 2 - ctr.x, printer.y / 2 - ctr.y, -box.min.z);
   content.updateMatrixWorld(true);
   clearMeasure();
-  if (lastJob) { lastJob = null; $('#slResult').style.display = 'none'; } // slice no longer matches
   setCut(null);          // reset section when the model moves
   updateColors();        // overhangs depend on the orientation
   updateDims();
@@ -554,7 +553,6 @@ function setPartVisible(p, on, refresh = true) {
   if (refresh) afterVisibilityChange();
 }
 function afterVisibilityChange() {
-  if (lastJob) { lastJob = null; $('#slResult').style.display = 'none'; }
   updateWire();
   clearMeasure();
   updateColors();
@@ -665,7 +663,6 @@ async function loadFile(blob, name, { remember = true } = {}) {
     if (!list.length) throw new Error('Keine Geometrie in der Datei gefunden.');
 
     thinOn = false; $('#tglThin').classList.remove('on');
-    lastJob = null; $('#slResult').style.display = 'none';
     buildModel(list);
     currentFile = { name, size: blob.size, format: fmtName };
     $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? ` · ${parts.length} Teile` : ''}</small>`;
@@ -948,7 +945,7 @@ function updateInfo() {
 // =====================================================================
 //  UI wiring
 // =====================================================================
-const sheets = { bView: '#sheetView', bCheck: '#sheetCheck', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent', bPrint: '#sheetPrint' };
+const sheets = { bView: '#sheetView', bCheck: '#sheetCheck', bInfo: '#sheetInfo', bCut: '#sheetCut', bOpen: '#sheetRecent' };
 function closeSheets() {
   $$('.sheet').forEach(s => s.classList.remove('open'));
   Object.keys(sheets).forEach(id => $('#' + id).classList.remove('on'));
@@ -965,7 +962,6 @@ for (const [btn, sel] of Object.entries(sheets)) {
       if (btn === 'bOpen') refreshRecent();
       if (btn === 'bInfo') updateInfo();
       if (btn === 'bCut' && cutZ == null && content) setCut(modelBox().max.z);
-      if (btn === 'bPrint') openPrintSheet();
     }
   };
 }
@@ -1076,208 +1072,6 @@ $('#tglOver').classList.toggle('on', settings.overOn);
 $('#colorPick').value = settings.color;
 showOverAngle();
 showThin();
-
-
-// =====================================================================
-//  Printing: slice on the Mac (STL-Slicer service with OrcaSlicer) and
-//  send the G-code to a printer. See server/ in this repository.
-// =====================================================================
-const slicer = Object.assign({ url: '', token: '', last: {} }, loadJSON('stlviewer.slicer'));
-let slicerInfo = null;     // answer of /api/info
-let lastJob = null;        // result of the last slice
-const printOpts = { supports: 'profile', brim: 'profile' };
-
-function loadJSON(key) { try { return JSON.parse(localStorage.getItem(key) || '{}'); } catch { return {}; } }
-function saveSlicer() { try { localStorage.setItem('stlviewer.slicer', JSON.stringify(slicer)); } catch { /* ignore */ } }
-
-/** fetch() against the Mac with the secret token; throws readable errors */
-async function slicerFetch(path, options = {}) {
-  const url = slicer.url.replace(/\/+$/, '') + path;
-  let res;
-  try {
-    res = await fetch(url, { ...options, headers: { 'X-Token': slicer.token, ...(options.headers || {}) } });
-  } catch {
-    throw new Error('Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?');
-  }
-  if (!res.ok) {
-    let msg = `${res.status}`;
-    try { msg = (await res.json()).detail || msg; } catch { /* not JSON */ }
-    throw new Error(msg);
-  }
-  return res;
-}
-
-function showPrintSetup(on) {
-  $('#printSetup').style.display = on ? 'block' : 'none';
-  $('#printMain').style.display = on ? 'none' : 'block';
-  if (on) { $('#slUrl').value = slicer.url; $('#slToken').value = slicer.token; }
-}
-
-async function openPrintSheet() {
-  if (!slicer.url || !slicer.token) { showPrintSetup(true); return; }
-  showPrintSetup(false);
-  if (!slicerInfo) {
-    try { slicerInfo = await (await slicerFetch('/api/info')).json(); fillPrinters(); }
-    catch (e) { toast('Slicer: ' + e.message); showPrintSetup(true); }
-  }
-}
-
-$('#slConnect').onclick = async () => {
-  slicer.url = $('#slUrl').value.trim();
-  if (slicer.url && !/^https?:\/\//.test(slicer.url)) slicer.url = 'https://' + slicer.url;
-  slicer.token = $('#slToken').value.trim();
-  try {
-    slicerInfo = await (await slicerFetch('/api/info')).json();
-    saveSlicer(); fillPrinters(); showPrintSetup(false);
-    toast('Mit dem Mac verbunden');
-  } catch (e) { toast('Verbindung fehlgeschlagen: ' + e.message); }
-};
-$('#slCancel').onclick = () => { if (slicerInfo) showPrintSetup(false); else closeSheets(); };
-$('#slSettings').onclick = () => showPrintSetup(true);
-
-const opt = (v, sel) => `<option ${v === sel ? 'selected' : ''}>${escapeHtml(v)}</option>`;
-function fillPrinters() {
-  const ps = slicerInfo.printers.filter(p => !p.error);
-  $('#slPrinter').innerHTML = ps.map(p => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
-  if (slicer.last.printer && ps.some(p => p.id === slicer.last.printer)) $('#slPrinter').value = slicer.last.printer;
-  fillPresets();
-}
-function fillPresets() {
-  const p = slicerInfo.printers.find(x => x.id === $('#slPrinter').value);
-  if (!p) return;
-  const mem = slicer.last[p.id] || {};       // remember the last choice per printer
-  const proc = p.processes.includes(mem.process) ? mem.process : p.default_process;
-  const fil = p.filaments.includes(mem.filament) ? mem.filament : p.default_filament;
-  $('#slProcess').innerHTML = p.processes.map(x => opt(x, proc)).join('');
-  $('#slFilament').innerHTML = p.filaments.map(x => opt(x, fil)).join('');
-  $('#slSendPrint').style.display = $('#slSend').style.display = p.upload === 'none' ? 'none' : '';
-  $('#slResult').style.display = 'none';
-  lastJob = null;
-}
-$('#slPrinter').onchange = () => { slicer.last.printer = $('#slPrinter').value; saveSlicer(); fillPresets(); };
-const rememberPresets = () => {
-  slicer.last[$('#slPrinter').value] = { process: $('#slProcess').value, filament: $('#slFilament').value };
-  saveSlicer();
-};
-$('#slProcess').onchange = rememberPresets;
-$('#slFilament').onchange = rememberPresets;
-
-function markChips() {
-  $$('[data-sup]').forEach(b => b.classList.toggle('on', b.dataset.sup === printOpts.supports));
-  $$('[data-brim]').forEach(b => b.classList.toggle('on', b.dataset.brim === printOpts.brim));
-}
-$$('[data-sup]').forEach(b => (b.onclick = () => { printOpts.supports = b.dataset.sup; markChips(); }));
-$$('[data-brim]').forEach(b => (b.onclick = () => { printOpts.brim = b.dataset.brim; markChips(); }));
-markChips();
-
-/** The model as binary STL, exactly as shown: visible parts, current
- *  orientation. Format: 80-byte header, triangle count, then per triangle
- *  normal + 3 vertices (12 floats) + 2 spare bytes. */
-function exportVisibleSTL() {
-  const vis = visibleParts();
-  const tris = vis.reduce((s, p) => s + p.geom.attributes.position.count / 3, 0);
-  const buf = new ArrayBuffer(84 + tris * 50);
-  const dv = new DataView(buf);
-  new TextEncoder().encodeInto('STL Viewer export', new Uint8Array(buf, 0, 80));
-  dv.setUint32(80, tris, true);
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
-  let off = 84;
-  content.updateMatrixWorld(true);
-  for (const p of vis) {
-    const pos = p.geom.attributes.position, m = p.front.matrixWorld;
-    for (let i = 0; i < pos.count; i += 3) {
-      a.fromBufferAttribute(pos, i).applyMatrix4(m);
-      b.fromBufferAttribute(pos, i + 1).applyMatrix4(m);
-      c.fromBufferAttribute(pos, i + 2).applyMatrix4(m);
-      n.subVectors(c, b).cross(new THREE.Vector3().subVectors(a, b)).normalize();
-      for (const v of [n, a, b, c]) {
-        dv.setFloat32(off, v.x, true); dv.setFloat32(off + 4, v.y, true); dv.setFloat32(off + 8, v.z, true);
-        off += 12;
-      }
-      off += 2;
-    }
-  }
-  return new Blob([buf], { type: 'model/stl' });
-}
-
-const fmtTime = s => {
-  if (s == null) return '–';
-  const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
-  return h ? `${h} h ${m} min` : `${m} min`;
-};
-
-$('#slSlice').onclick = async () => {
-  if (!content) return;
-  const fd = new FormData();
-  fd.append('model', exportVisibleSTL(), 'model.stl');
-  fd.append('name', currentFile?.name || 'modell');
-  fd.append('printer', $('#slPrinter').value);
-  fd.append('process', $('#slProcess').value);
-  fd.append('filament', $('#slFilament').value);
-  fd.append('supports', printOpts.supports);
-  fd.append('brim', printOpts.brim);
-  fd.append('infill', $('#slInfill').value);
-  fd.append('walls', $('#slWalls').value);
-  const busy = $('#busy'), t0 = Date.now();
-  busy.style.display = 'grid';
-  const tick = setInterval(() => { busy.textContent = `Slicen auf dem Mac … ${Math.round((Date.now() - t0) / 1000)} s`; }, 500);
-  try {
-    lastJob = await (await slicerFetch('/api/slice', { method: 'POST', body: fd })).json();
-    const r = lastJob;
-    $('#slResTable').innerHTML = [
-      ['Druckzeit', fmtTime(r.time_s)],
-      ['Filament', r.weight_g != null ? `${fmt(r.weight_g, 1)} g · ${fmt(r.length_m ?? 0, 2)} m` : '–'],
-      ['Schichten', r.layers ?? '–'],
-      ['Datei', escapeHtml(r.file)],
-    ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
-    $('#slResult').style.display = 'block';
-    resetPrintButton();
-  } catch (e) {
-    toast('Slicen fehlgeschlagen: ' + e.message.split('\n')[0]);
-    console.error(e);
-  } finally {
-    clearInterval(tick);
-    busy.style.display = 'none'; busy.textContent = 'Lade Modell …';
-  }
-};
-
-async function sendJob(print) {
-  if (!lastJob) return;
-  try {
-    const r = await (await slicerFetch(`/api/jobs/${lastJob.job}/send`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ print }),
-    })).json();
-    toast(r.started ? `Druck auf ${r.printer} gestartet` : `Auf ${r.printer} geladen`);
-  } catch (e) { toast('Senden fehlgeschlagen: ' + e.message); }
-}
-$('#slSend').onclick = () => sendJob(false);
-
-// Starting a print needs a second tap within 4 s – no accidental prints.
-let armTimer = null;
-function resetPrintButton() {
-  clearTimeout(armTimer); armTimer = null;
-  $('#slSendPrint').textContent = 'Laden & drucken';
-  $('#slSendPrint').classList.remove('warn');
-}
-$('#slSendPrint').onclick = () => {
-  if (!armTimer) {
-    $('#slSendPrint').textContent = 'Wirklich drucken?';
-    $('#slSendPrint').classList.add('warn');
-    armTimer = setTimeout(resetPrintButton, 4000);
-    return;
-  }
-  resetPrintButton();
-  sendJob(true);
-};
-$('#slDownload').onclick = async () => {
-  if (!lastJob) return;
-  try {
-    const blob = await (await slicerFetch(`/api/jobs/${lastJob.job}/gcode`)).blob();
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: lastJob.file });
-    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  } catch (e) { toast('Download fehlgeschlagen: ' + e.message); }
-};
 
 // ---------------------------------------------------------------------
 //  Misc helpers
