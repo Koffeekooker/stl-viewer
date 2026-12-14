@@ -38,13 +38,78 @@ THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 // ---------------------------------------------------------------------
 //  Static data: printers (build volume in mm) and filament densities
 // ---------------------------------------------------------------------
-const PRINTERS = [
-  { id: 'coreone', name: 'Prusa CORE One',  x: 250, y: 220, z: 270 },
-  { id: 'mk35',    name: 'Prusa MK3.5',     x: 250, y: 210, z: 220 },
-  { id: 'mini',    name: 'Prusa MINI',      x: 180, y: 180, z: 180 },
-  { id: 'v0',      name: 'Voron 0',         x: 120, y: 120, z: 120 },
-  { id: 'u1',      name: 'Snapmaker U1',    x: 270, y: 270, z: 270 },
+// Build volumes (X × Y × Z) from the manufacturers' data sheets,
+// cross-checked with OrcaSlicer's printer profiles (Dec 2026).
+// Grouped by manufacturer for the drop-down; your own printers are added
+// from the settings (settings.customPrinters).
+const PRINTER_GROUPS = [
+  { vendor: 'Snapmaker', models: [
+    { id: 'u1', name: 'U1', x: 270, y: 270, z: 270 },
+  ] },
+  { vendor: 'Prusa Research', models: [
+    { id: 'coreone',  name: 'CORE One / One+',  x: 250, y: 220, z: 270 },
+    { id: 'coreonel', name: 'CORE One L',       x: 300, y: 300, z: 330 },
+    { id: 'mk4s',     name: 'MK4 / MK4S',       x: 250, y: 210, z: 220 },
+    { id: 'mk35',     name: 'MK3S+ / MK3.5',    x: 250, y: 210, z: 210 },
+    { id: 'mini',     name: 'MINI / MINI+',     x: 180, y: 180, z: 180 },
+    { id: 'xl',       name: 'XL / XL+',         x: 360, y: 360, z: 360 },
+  ] },
+  { vendor: 'Voron', models: [
+    { id: 'v0',     name: 'V0.2',              x: 120, y: 120, z: 120 },
+    { id: 'vt250',  name: 'Trident 250',       x: 250, y: 250, z: 250 },
+    { id: 'vt300',  name: 'Trident 300',       x: 300, y: 300, z: 250 },
+    { id: 'vt350',  name: 'Trident 350',       x: 350, y: 350, z: 250 },
+    { id: 'v24350', name: 'V2.4 350',          x: 350, y: 350, z: 330 },
+  ] },
+  { vendor: 'Bambu Lab', models: [
+    { id: 'a1mini', name: 'A1 mini',           x: 180, y: 180, z: 180 },
+    { id: 'a1',     name: 'A1',                x: 256, y: 256, z: 256 },
+    { id: 'a2l',    name: 'A2L',               x: 330, y: 320, z: 325 },
+    { id: 'p1s',    name: 'P1S / P1P',         x: 256, y: 256, z: 256 },
+    { id: 'p2s',    name: 'P2S',               x: 256, y: 256, z: 256 },
+    { id: 'x1c',    name: 'X1 Carbon / X1E',   x: 256, y: 256, z: 256 },
+    { id: 'h2s',    name: 'H2S',               x: 340, y: 320, z: 340 },
+    { id: 'h2d',    name: 'H2D (eine Düse)',   x: 325, y: 320, z: 325 },
+  ] },
+  { vendor: 'Anycubic', models: [
+    { id: 'kobra2neo', name: 'Kobra 2 Neo',    x: 220, y: 220, z: 250 },
+    { id: 'kobra3',    name: 'Kobra 3',        x: 250, y: 250, z: 260 },
+    { id: 'kobra3max', name: 'Kobra 3 Max',    x: 420, y: 420, z: 500 },
+    { id: 'kobras1',   name: 'Kobra S1',       x: 250, y: 250, z: 250 },
+    { id: 'kobras1max',name: 'Kobra S1 Max',   x: 350, y: 350, z: 350 },
+  ] },
+  { vendor: 'Elegoo', models: [
+    { id: 'centauri', name: 'Centauri Carbon', x: 256, y: 256, z: 256 },
+    { id: 'neptune4', name: 'Neptune 4 / 4 Pro', x: 225, y: 225, z: 265 },
+    { id: 'neptune4max', name: 'Neptune 4 Max', x: 420, y: 420, z: 480 },
+  ] },
+  { vendor: 'Creality', models: [
+    { id: 'ender3v3se', name: 'Ender-3 V3 SE',  x: 220, y: 220, z: 250 },
+    { id: 'ender3v3',   name: 'Ender-3 V3',     x: 220, y: 220, z: 250 },
+    { id: 'ender3v3ke', name: 'Ender-3 V3 KE',  x: 220, y: 220, z: 240 },
+    { id: 'ender3v3plus', name: 'Ender-3 V3 Plus', x: 300, y: 300, z: 330 },
+    { id: 'k1',         name: 'K1 / K1C',       x: 220, y: 220, z: 250 },
+    { id: 'k1max',      name: 'K1 Max',         x: 300, y: 300, z: 300 },
+    { id: 'k2',         name: 'K2',             x: 260, y: 260, z: 260 },
+    { id: 'k2pro',      name: 'K2 Pro',         x: 300, y: 300, z: 300 },
+    { id: 'k2plus',     name: 'K2 Plus',        x: 350, y: 350, z: 350 },
+  ] },
+  { vendor: 'QIDI', models: [
+    { id: 'q1pro',  name: 'Q1 Pro',            x: 245, y: 245, z: 240 },
+    { id: 'q2',     name: 'Q2',                x: 270, y: 270, z: 256 },
+    { id: 'plus4',  name: 'Plus4',             x: 305, y: 305, z: 280 },
+    { id: 'plus5',  name: 'Plus 5',            x: 320, y: 320, z: 300 },
+    { id: 'max4',   name: 'Max4',              x: 390, y: 390, z: 340 },
+  ] },
 ];
+
+/** All printers incl. your own ones, each with a display name "Vendor Model". */
+function allPrinters() {
+  const list = [];
+  for (const g of PRINTER_GROUPS) for (const m of g.models) list.push({ ...m, vendor: g.vendor, name: `${g.vendor} ${t(m.name)}` });
+  for (const c of settings.customPrinters || []) list.push({ ...c, custom: true, name: `${c.vendor} ${c.model}` });
+  return list;
+}
 
 // Densities in g/cm³ (typical manufacturer values)
 const MATERIALS = [
@@ -200,7 +265,7 @@ function setOrtho(on) {
 // =====================================================================
 const bedGroup = new THREE.Group();
 scene.add(bedGroup);
-let printer = PRINTERS.find(p => p.id === settings.printer) || PRINTERS[0];
+let printer = allPrinters().find(p => p.id === settings.printer) || allPrinters().find(p => p.id === 'coreone');
 let volumeBox = null; // wireframe of the build volume, turns red if model is too big
 
 function buildBed() {
@@ -1630,17 +1695,68 @@ $('#thinRange').onchange = () => { if (!thinOn) setThin(true); };   // released 
 $$('[data-thin]').forEach(b => (b.onclick = () => { settings.thinLimit = +b.dataset.thin; saveSettings(); showThin(); setThin(true); }));
 
 // Info sheet: printer / material / diameter
-$('#printerSel').innerHTML = PRINTERS.map(p => `<option value="${p.id}">${p.name} (${p.x}×${p.y}×${p.z})</option>`).join('');
-$('#matSel').innerHTML = MATERIALS.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
-$('#printerSel').value = printer.id;
-$('#matSel').value = settings.material;
-$('#diaSel').value = settings.dia;
-$('#printerSel').onchange = e => {
-  printer = PRINTERS.find(p => p.id === e.target.value);
-  settings.printer = printer.id; saveSettings();
+// Printer drop-down, grouped by manufacturer; your own printers are listed
+// under their manufacturer too (marked ★), plus "Eigener Drucker …" at the end.
+function fillPrinterSel() {
+  const groups = new Map(PRINTER_GROUPS.map(g => [g.vendor, g.models.map(m => ({ ...m, label: m.name }))]));
+  for (const c of settings.customPrinters || []) {
+    if (!groups.has(c.vendor)) groups.set(c.vendor, []);
+    groups.get(c.vendor).push({ ...c, label: `★ ${c.model}` });
+  }
+  let html = '';
+  for (const [vendor, models] of groups) {
+    html += `<optgroup label="${escapeHtml(vendor)}">` +
+      models.map(m => `<option value="${m.id}">${escapeHtml(t(m.label))} (${m.x}×${m.y}×${m.z})</option>`).join('') +
+      '</optgroup>';
+  }
+  html += `<optgroup label="—"><option value="__custom">${escapeHtml(t('Eigener Drucker …'))}</option></optgroup>`;
+  $('#printerSel').innerHTML = html;
+  $('#printerSel').value = printer.id;
+  $('#btnDelPrinter').style.display = printer.custom ? '' : 'none';
+}
+
+function choosePrinter(p) {
+  printer = p;
+  settings.printer = p.id; saveSettings();
   buildBed();
   if (content) placeModel();
   setView('iso');
+  fillPrinterSel();
+}
+
+fillPrinterSel();
+$('#matSel').innerHTML = MATERIALS.map(m => `<option value="${m.id}">${m.name}</option>`).join('');
+$('#matSel').value = settings.material;
+$('#diaSel').value = settings.dia;
+$('#printerSel').onchange = e => {
+  if (e.target.value === '__custom') {          // show the form for an own printer
+    $('#customPrinter').style.display = 'block';
+    $('#cpVendor').focus();
+    e.target.value = printer.id;
+    updateViewOffset();
+    return;
+  }
+  choosePrinter(allPrinters().find(p => p.id === e.target.value));
+};
+
+// Own printer: manufacturer, model, bed X/Y and height – saved in the settings
+$('#cpSave').onclick = () => {
+  const vendor = $('#cpVendor').value.trim(), model = $('#cpModel').value.trim();
+  const x = +$('#cpX').value, y = +$('#cpY').value, z = +$('#cpZ').value;
+  if (!vendor || !model || !(x > 0 && y > 0 && z > 0)) { toast(t('Bitte Hersteller, Modell und alle drei Maße angeben.')); return; }
+  const p = { id: 'own-' + Date.now().toString(36), vendor, model, x, y, z };
+  settings.customPrinters = [...(settings.customPrinters || []), p];
+  $('#customPrinter').style.display = 'none';
+  for (const id of ['#cpVendor', '#cpModel', '#cpX', '#cpY', '#cpZ']) $(id).value = '';
+  choosePrinter({ ...p, custom: true, name: `${vendor} ${model}` });
+  toast(t('Drucker gespeichert'));
+};
+$('#cpCancel').onclick = () => { $('#customPrinter').style.display = 'none'; updateViewOffset(); };
+$('#btnDelPrinter').onclick = () => {
+  if (!printer.custom) return;
+  settings.customPrinters = (settings.customPrinters || []).filter(c => c.id !== printer.id);
+  choosePrinter(allPrinters().find(p => p.id === 'coreone'));
+  toast(t('Eigener Drucker gelöscht'));
 };
 $('#matSel').onchange = e => { settings.material = e.target.value; saveSettings(); updateInfo(); };
 $('#diaSel').onchange = e => { settings.dia = e.target.value; saveSettings(); updateInfo(); };

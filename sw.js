@@ -7,7 +7,7 @@
 //  its own PREFIX. (publish-print-bridge.sh sets PREFIX and VERSION.)
 // =====================================================================
 const PREFIX = 'stlviewer';
-const VERSION = PREFIX + '-v11';          // bump whenever app files change
+const VERSION = PREFIX + '-v12';          // bump whenever app files change
 const SHARED = PREFIX + '-shared';       // inbox for files shared from other apps
 const APP_FILES = ['./', './index.html', './app.js', './manifest.webmanifest',
                    './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
