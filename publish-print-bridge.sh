@@ -18,6 +18,12 @@ HASH=$(cat "$T/app.js" index.html | sha1sum | cut -c1-8)
 sed -e "s/const PREFIX = 'stlviewer';/const PREFIX = 'printbridge';/" \
     -e "s/const VERSION = PREFIX + '-v[0-9]*';.*/const VERSION = PREFIX + '-$VIEWER_V-$HASH';   \/\/ set by publish-print-bridge.sh/" \
     sw.js > "$T/sw.js"
+# Mini-Slicer ("Hier rechnen"): its service worker part runs first (cross-origin
+# isolation, slicer cache); made by print-bridge/slicer/web/install-app.sh
+if [ -f "$T/sw-slicer.js" ]; then
+  SW=$(cat "$T/sw.js")
+  { echo "importScripts('./sw-slicer.js');   // Mini-Slicer, added by publish-print-bridge.sh"; echo "$SW"; } > "$T/sw.js"
+fi
 
 # Manifest: same features, other name (icons stay those of print-bridge)
 sed -e 's/"name": "STL Viewer"/"name": "Print Bridge"/' \

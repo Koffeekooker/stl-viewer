@@ -1414,6 +1414,7 @@ if (__PRINT__) {
     visibleParts,
     exportSTL: exportVisibleSTL,
     currentFile: () => currentFile,
+    overAngle: () => settings.overAngle,
     // the printer chosen for slicing also defines the bed shown here
     setPrinterBed: ({ name, x, y, z }) => {
       printer = { id: 'slicer', name, x, y, z };

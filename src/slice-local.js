@@ -1,0 +1,411 @@
+// =====================================================================
+//  "Hier rechnen": slicing on the phone with the Mini-Slicer – the
+//  OrcaSlicer 2.5.3 core as WebAssembly (repository print-bridge, folder
+//  slicer/). Only built into the Print Bridge (imported by print.js).
+//
+//  The slicer files live in vendor/slicer/ of the Print Bridge (about
+//  14 MB). They are loaded on the first slice and kept offline by the
+//  service worker (sw-slicer.js), which also sends the headers for
+//  cross-origin isolation that the slicer's threads need.
+//
+//  Eight settings on the phone (Lastenheft), everything else comes
+//  unchanged from Orca's system profiles for the CORE One.
+//  Sending goes through the Print Bridge service on the Mac
+//  (POST /api/gcode, then /api/jobs/{job}/send), because a page on
+//  HTTPS may not talk to PrusaLink (plain HTTP) directly.
+// =====================================================================
+import { Box3, DoubleSide, DirectionalLight, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, WebGLRenderer } from 'three';
+import { addTranslations } from './i18n.js';
+import { initGcodePreview, parseGcode } from './gcode-preview.js';
+
+const base = () => new URL('vendor/slicer/', document.baseURI).href;
+const KEY = 'printbridge.minislicer';
+
+// Value lists for the selects (ranges from the Lastenheft)
+const steps = (a, b, d) => Array.from({ length: Math.round((b - a) / d) + 1 }, (_, i) => +(a + i * d).toFixed(2));
+const LAYER = /* @__PURE__ */ steps(0.08, 0.28, 0.02);
+const FIRST = /* @__PURE__ */ steps(0.10, 0.30, 0.02);
+const WALLS = [1, 2, 3, 4, 5, 6];
+const INFILL = [0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100];
+const BRIM_W = /* @__PURE__ */ steps(2, 10, 1);
+const BRIM_TEXT = { off: 'Aus', outer: 'Außen', outer_inner: 'Außen + innen' };
+
+// Orca's progress texts (some with a layer number) -> short German texts, by prefix
+const STAGES = [
+  ['Slicing mesh', 'Schneide Modell'], ['Generating walls', 'Erzeuge Wände'],
+  ['Generating infill regions', 'Infill-Bereiche'], ['Generating infill toolpath', 'Erzeuge Infill'],
+  ['Detect overhangs', 'Prüfe Überhänge'], ['Checking support', 'Prüfe Stützen'],
+  ['Generating support', 'Erzeuge Stützen'], ['Support:', 'Erzeuge Stützen'],
+  ['Generating skirt', 'Erzeuge Brim'], ['Optimizing toolpath', 'Optimiere Wege'],
+  ['Z contouring', 'Z-Konturen'], ['Generating G-code', 'Schreibe G-Code'],
+];
+const stage = text => STAGES.find(([en]) => text.startsWith(en))?.[1] || text;
+
+// English texts (a function, so that the STL Viewer build drops them)
+const en = () => ({
+  'Hier rechnen': 'Slice here', 'An Mac senden': 'Send to Mac',
+  'Filament': 'Filament', 'Prozess': 'Process', 'Schicht': 'Layer', 'Erste': 'First',
+  'Wände': 'Walls', 'Infill': 'Infill', 'Brim': 'Brim', 'Stützen': 'Supports',
+  'Aus': 'Off', 'Außen': 'Outer', 'Außen + innen': 'Outer + inner', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
+  'Slicen starten': 'Start slicing',
+  'Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.':
+    'Organic supports from {w}° overhang – as set under Check → Overhang.',
+  'Gesliced wird auf dem Handy, das Modell so, wie es hier liegt. Drucker: Prusa CORE One, 0,4-mm-Düse.':
+    'Sliced on the phone, the model as it is shown here. Printer: Prusa CORE One, 0.4 mm nozzle.',
+  'Vorschau': 'Preview', 'G-Code herunterladen': 'Download G-code',
+  'An Drucker senden': 'Send to printer', 'Senden und drucken': 'Send and print', 'Wirklich drucken?': 'Really print?',
+  'Rechenzeit': 'Slicing time', 'Druckzeit': 'Print time', 'Schichten': 'Layers',
+  'Slicer wird geladen …': 'Loading the slicer …', 'Abbrechen': 'Cancel', 'Breche ab …': 'Canceling …',
+  'Slicen abgebrochen': 'Slicing canceled',
+  'Slicen fehlgeschlagen: {e}': 'Slicing failed: {e}',
+  'Dieser Browser kann den Slicer nicht starten ({e}). Nötig ist Chrome 133 oder neuer.':
+    'This browser cannot run the slicer ({e}). Chrome 133 or newer is needed.',
+  'Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.':
+    'The slicer needs the app to restart once, so it may use several processor cores.',
+  'Neu laden': 'Reload',
+  'Zum Senden mit dem Mac verbinden (⚙ Verbindung).': 'To send, connect to the Mac (⚙ Connection).',
+  'Kein CORE One in der Mac-Konfiguration (config.toml).': 'No CORE One in the Mac configuration (config.toml).',
+  'Sende an den Mac …': 'Sending to the Mac …', 'Sende an den Drucker …': 'Sending to the printer …',
+  'Lese G-Code …': 'Reading G-code …',
+  'Schicht {n} / {m} · Z {z} mm': 'Layer {n} / {m} · Z {z} mm',
+  'Außenwand': 'Outer wall', 'Innenwand': 'Inner wall', 'Massiv': 'Solid', 'Sonstiges': 'Other',
+  'Slicen …': 'Slicing …',
+  ...Object.fromEntries(STAGES.map(([e, de]) => [de, e.replace(/:$/, '')])),
+});
+
+/**
+ * ctx: helpers from the viewer (see print.js) plus overAngle().
+ * mac: { api, info, connect, showSetup } from print.js – the Mac connection.
+ * Returns { open, invalidate, refreshPrinters }.
+ */
+export function initLocalSlicer(ctx, mac) {
+  const { $, $$, toast, fmt, escapeHtml, t, busy } = ctx;
+  addTranslations('en', en());
+  const root = $('#printLocal');
+  let S = null;              // slicer-settings.js (lists, defaults, CORE One names)
+  let client = null;         // minislicer-client.js
+  let result = null;         // { gcode, stats, seconds, name, settings, job, jobPrinter, parsed }
+  let running = false;
+  let preview = null;
+  const st = load();
+
+  function load() { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } }
+
+  // ---------- panel ----------
+  const options = (vals, cur, show = v => v) =>
+    vals.map(v => `<option value="${escapeHtml(String(v))}" ${String(v) === String(cur) ? 'selected' : ''}>${escapeHtml(String(show(v)))}</option>`).join('');
+  const mm = v => `${fmt(v, 2)} mm`;
+
+  function build() {
+    const s = { ...S.DEFAULTS, ...st.settings };
+    root.innerHTML = `
+      <div class="row"><span class="lbl">Filament</span><select id="lsFil" style="flex:1">${options(S.FILAMENTS, s.filament)}</select></div>
+      <div class="row"><span class="lbl">Prozess</span>
+        <button class="chip" data-lsproc="STRUCTURAL">STRUCTURAL</button><button class="chip" data-lsproc="SPEED">SPEED</button></div>
+      <div class="row"><span class="lbl">Schicht</span><select id="lsLayer">${options(LAYER, s.layerHeight, mm)}</select>
+        <span class="lbl" style="min-width:0">Erste</span><select id="lsFirst">${options(FIRST, s.firstLayer, mm)}</select></div>
+      <div class="row"><span class="lbl">Wände</span><select id="lsWalls">${options(WALLS, s.walls)}</select>
+        <span class="lbl" style="min-width:0">Infill</span><select id="lsInfill">${options(INFILL, s.infill, v => `${v} %`)}</select></div>
+      <div class="row"><span class="lbl">Brim</span>
+        <select id="lsBrim">${options(['off', 'outer', 'outer_inner'], s.brim, v => BRIM_TEXT[v])}</select>
+        <select id="lsBrimW">${options(BRIM_W, s.brimWidth, v => `${v} mm`)}</select></div>
+      <div class="row"><span class="lbl">Stützen</span>
+        <button class="chip" data-lssup="off">Aus</button><button class="chip" data-lssup="bed">Vom Bett</button>
+        <button class="chip" data-lssup="everywhere">Überall</button></div>
+      <p class="hint" id="lsSupHint"></p>
+      <div id="lsIso" style="display:none"><p class="hint">Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.</p>
+        <div class="row" style="margin-top:8px"><button class="chip" id="lsReload">Neu laden</button></div></div>
+      <div class="row" style="margin-top:10px"><button class="chip on big2" id="lsSlice">Slicen starten</button></div>
+      <div id="lsResult" style="display:none">
+        <table class="kv" id="lsResTable"></table>
+        <div class="row" style="margin-top:10px">
+          <button class="chip" id="lsPreview">Vorschau</button><button class="chip" id="lsDownload">G-Code herunterladen</button></div>
+        <div class="row" id="lsPrinterRow"><select id="lsPrinter" class="wide"></select></div>
+        <div class="row"><button class="chip" id="lsSend">An Drucker senden</button><button class="chip" id="lsSendPrint">Senden und drucken</button></div>
+        <p class="hint" id="lsSendHint"></p>
+      </div>
+      <p class="hint">Gesliced wird auf dem Handy, das Modell so, wie es hier liegt. Drucker: Prusa CORE One, 0,4-mm-Düse.</p>`;
+    st.settings = s;
+
+    const bindSel = (sel, key, conv = Number) => ($(sel).onchange = () => { st.settings[key] = conv($(sel).value); changed(); });
+    bindSel('#lsFil', 'filament', String);
+    bindSel('#lsLayer', 'layerHeight');
+    bindSel('#lsFirst', 'firstLayer');
+    bindSel('#lsWalls', 'walls');
+    bindSel('#lsInfill', 'infill');
+    bindSel('#lsBrimW', 'brimWidth');
+    bindSel('#lsBrim', 'brim', String);
+    for (const [attr, key] of [['lsproc', 'process'], ['lssup', 'supports']])
+      $$(`[data-${attr}]`).forEach(b => (b.onclick = () => { st.settings[key] = b.dataset[attr]; changed(); }));
+    $('#lsSlice').onclick = run;
+    $('#lsReload').onclick = () => location.reload();
+    $('#lsPreview').onclick = showPreview;
+    $('#lsDownload').onclick = download;
+    $('#lsSend').onclick = () => send(false);
+    $('#lsSendPrint').onclick = armPrint;
+    $('#lsPrinter').onchange = () => { st.printer = $('#lsPrinter').value; save(); };
+    marks();
+  }
+
+  function marks() {
+    const s = st.settings;
+    $$('[data-lsproc]').forEach(b => b.classList.toggle('on', b.dataset.lsproc === s.process));
+    $$('[data-lssup]').forEach(b => b.classList.toggle('on', b.dataset.lssup === s.supports));
+    $('#lsBrimW').disabled = s.brim === 'off';
+    $('#lsSupHint').textContent = s.supports === 'off' ? '' :
+      t('Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.', { w: ctx.overAngle() });
+    $('#lsIso').style.display = self.crossOriginIsolated ? 'none' : 'block';
+    $('#lsSlice').disabled = !self.crossOriginIsolated;
+  }
+
+  function changed() { save(); marks(); invalidate(); }
+
+  /** The result no longer matches once the model or a setting changed. */
+  function invalidate() {
+    result = null;
+    if ($('#lsResult')) $('#lsResult').style.display = 'none';
+  }
+
+  let loading = null;
+  async function open() {
+    if (S) ctx.setPrinterBed(S.BED);
+    if (!S) {
+      loading ||= import(/* the slicer is not part of app.js */ base() + 'slicer-settings.js');
+      try {
+        S = await loading;
+      } catch (e) {
+        loading = null;
+        root.innerHTML = `<p class="hint">${escapeHtml(t('Dieser Browser kann den Slicer nicht starten ({e}). Nötig ist Chrome 133 oder neuer.', { e: e.message }))}</p>`;
+        return;
+      }
+      build();
+      refreshPrinters();
+      ctx.setPrinterBed(S.BED);
+    } else marks();
+  }
+
+  // ---------- printers on the Mac that can take this G-code ----------
+  function refreshPrinters() {
+    if (!S || !$('#lsPrinter')) return;
+    const info = mac.info();
+    const ps = info ? info.printers.filter(p => p.machine === S.PRINTER && p.upload !== 'none') : [];
+    $('#lsPrinter').innerHTML = ps.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+    if (ps.some(p => p.id === st.printer)) $('#lsPrinter').value = st.printer;
+    $('#lsPrinterRow').style.display = ps.length > 1 ? '' : 'none';
+    $('#lsSendHint').textContent = !info ? t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')
+      : ps.length ? '' : t('Kein CORE One in der Mac-Konfiguration (config.toml).');
+  }
+
+  // ---------- thumbnails for the printer display ----------
+  // Rendered from the model as shown in the viewer: iso view, transparent background,
+  // at twice the size and scaled down (smooth edges). Rows bottom-up, as Orca expects.
+  let thumbRenderer = null;
+  function renderThumbnails(sizes) {
+    const parts = ctx.visibleParts();
+    if (!parts.length) return [];
+    thumbRenderer ||= new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    const r = thumbRenderer;
+    r.setPixelRatio(1);
+    r.setClearColor(0x000000, 0);
+    const scene = new Scene();
+    scene.add(new HemisphereLight(0xffffff, 0x404858, 1.6));
+    const sun = new DirectionalLight(0xffffff, 2.0);
+    scene.add(sun);
+    // both sides: models with flipped triangles still look solid
+    const mat = new MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.55, metalness: 0.05, side: DoubleSide });
+    const box = new Box3();
+    for (const p of parts) {
+      p.front.updateMatrixWorld(true);
+      const m = new Mesh(p.geom, mat);
+      m.matrixAutoUpdate = false;
+      m.matrix.copy(p.front.matrixWorld);
+      scene.add(m);
+      box.union(new Box3().setFromObject(p.front, true));
+    }
+    const sphere = box.getBoundingSphere(new Sphere());
+    const dir = new Vector3(1, -1.6, 1.15).normalize();
+    const out = [];
+    const c2 = document.createElement('canvas');
+    const g = c2.getContext('2d', { willReadFrequently: true });
+    for (const [w, h] of sizes) {
+      const W = w * 2, H = h * 2;
+      r.setSize(W, H, false);
+      const cam = new PerspectiveCamera(30, W / H, 0.1, 10000);
+      const vfov = MathUtils.degToRad(cam.fov), hfov = 2 * Math.atan(Math.tan(vfov / 2) * cam.aspect);
+      const dist = sphere.radius / Math.sin(Math.min(vfov, hfov) / 2) * 1.02;
+      cam.up.set(0, 0, 1);
+      cam.position.copy(sphere.center).addScaledVector(dir, dist);
+      cam.lookAt(sphere.center);
+      sun.position.copy(cam.position).add(new Vector3(-dist, 0, dist));
+      r.render(scene, cam);
+      c2.width = w; c2.height = h;
+      g.clearRect(0, 0, w, h);
+      g.imageSmoothingQuality = 'high';
+      g.drawImage(r.domElement, 0, 0, w, h);
+      const px = g.getImageData(0, 0, w, h).data;
+      const rgba = new Uint8Array(w * h * 4);
+      for (let y = 0; y < h; y++) rgba.set(px.subarray((h - 1 - y) * w * 4, (h - y) * w * 4), y * w * 4);
+      out.push({ w, h, rgba });
+    }
+    mat.dispose();
+    return out;
+  }
+
+  // ---------- slicing ----------
+  // A cancel button inside the progress card, only while slicing here
+  const cancelBtn = document.createElement('button');
+  cancelBtn.className = 'chip';
+  cancelBtn.textContent = 'Abbrechen';
+  cancelBtn.style.display = 'none';
+  $('#busy .card').appendChild(cancelBtn);
+
+  const stlName = () => {
+    const n = (ctx.currentFile()?.name || 'modell').replace(/\.[^.]+$/, '');
+    return n + '.stl';
+  };
+
+  async function run() {
+    if (!ctx.content() || running || !S) return;
+    if (!self.crossOriginIsolated) { marks(); return; }
+    running = true;
+    let canceled = false;
+    await busy.show(t('Slicer wird geladen …'));
+    cancelBtn.style.display = '';
+    cancelBtn.onclick = () => {
+      canceled = true;
+      client?.cancelSlice();
+      busy.set(t('Breche ab …'));
+    };
+    try {
+      try {
+        client ||= await import(base() + 'minislicer-client.js');
+        await client.initSlicer();
+      } catch (e) {
+        throw new Error(t('Dieser Browser kann den Slicer nicht starten ({e}). Nötig ist Chrome 133 oder neuer.', { e: e.message }));
+      }
+      if (canceled) throw Object.assign(new Error('canceled'), { canceled: true });
+      const settings = { ...st.settings, overAngle: ctx.overAngle() };
+      const stl = await ctx.exportSTL().arrayBuffer();
+      const thumbnails = renderThumbnails(S.THUMBNAILS);
+      const name = stlName();
+      busy.set(t('Slicen …'), 0);
+      const r = await client.slice({
+        stl, name, settings, thumbnails,
+        onProgress: (p, text) => { if (!canceled) busy.set(`${t(stage(text))} … ${p} %`, p / 100); },
+      });
+      result = { ...r, name, settings, job: null, jobPrinter: null, parsed: null };
+      showResult();
+    } catch (e) {
+      if (e.canceled || canceled) toast(t('Slicen abgebrochen'));
+      else toast(t('Slicen fehlgeschlagen: {e}', { e: e.message.split('\n')[0].replace(/^error: /, '') }));
+    } finally {
+      running = false;
+      cancelBtn.style.display = 'none';
+      busy.hide();
+    }
+  }
+
+  // "1d 2h 3m 4s" -> seconds
+  const seconds = s => (s || '').match(/\d+\s*[dhms]/g)?.reduce((a, p) =>
+    a + parseInt(p, 10) * { d: 86400, h: 3600, m: 60, s: 1 }[p.trim().slice(-1)], 0) ?? null;
+  const fmtTime = s => {
+    if (s == null) return '–';
+    const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+    return h ? `${h} h ${m} min` : `${m} min`;
+  };
+
+  function showResult() {
+    const { stats } = result;
+    result.timeS = seconds(stats.time);
+    $('#lsResTable').innerHTML = [
+      [t('Druckzeit'), fmtTime(result.timeS)],
+      [t('Filament'), stats.filamentG != null ? `${fmt(stats.filamentG, 1)} g · ${fmt((stats.filamentMm ?? 0) / 1000, 2)} m` : '–'],
+      [t('Schichten'), stats.layers ?? '–'],
+      [t('Rechenzeit'), `${fmt(result.seconds, 1)} s`],
+    ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
+    $('#lsResult').style.display = 'block';
+    $('#lsResult').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    resetPrintButton();
+    refreshPrinters();
+  }
+
+  // ---------- preview, download ----------
+  async function showPreview() {
+    if (!result) return;
+    if (!result.parsed) {
+      await busy.show(t('Lese G-Code …'));
+      try { result.parsed = parseGcode(result.gcode); } finally { busy.hide(); }
+    }
+    preview ||= initGcodePreview(ctx);
+    preview.show(result.parsed, fileName());
+  }
+
+  // Printer-friendly file name, like the Mac service: name_PROCESS.gcode
+  const safe = (s, n) => s.replace(/[äöüÄÖÜß]/g, c => ({ ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss' }[c]))
+    .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, n) || 'modell';
+  const fileName = () => `${safe(result.name.replace(/\.stl$/i, ''), 32)}_${result.settings.process}.gcode`;
+
+  function download() {
+    if (!result) return;
+    const a = Object.assign(document.createElement('a'), {
+      href: URL.createObjectURL(new Blob([result.gcode], { type: 'text/x.gcode' })), download: fileName(),
+    });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+
+  // ---------- send via the Mac ----------
+  async function send(print) {
+    if (!result) return;
+    if (!mac.info() && !(await mac.connect(true))) { toast(t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')); mac.showSetup(true); return; }
+    refreshPrinters();
+    const pid = $('#lsPrinter').value;
+    if (!pid) { toast(t('Kein CORE One in der Mac-Konfiguration (config.toml).')); return; }
+    await busy.show(t('Sende an den Mac …'));
+    try {
+      if (!result.job || result.jobPrinter !== pid) {
+        const fd = new FormData();
+        fd.append('gcode', new Blob([result.gcode], { type: 'text/x.gcode' }), fileName());
+        fd.append('printer', pid);
+        fd.append('name', result.name);
+        fd.append('process', result.settings.process);
+        fd.append('filament', result.settings.filament);
+        fd.append('stats', JSON.stringify({ time_s: result.timeS, weight_g: result.stats.filamentG,
+          length_m: result.stats.filamentMm != null ? +(result.stats.filamentMm / 1000).toFixed(2) : null, layers: result.stats.layers }));
+        const j = await (await mac.api('/api/gcode', { method: 'POST', body: fd })).json();
+        result.job = j.job; result.jobPrinter = pid;
+      }
+      busy.set(t('Sende an den Drucker …'));
+      const r = await (await mac.api(`/api/jobs/${result.job}/send`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ print }),
+      })).json();
+      toast(t(r.started ? 'Druck auf {p} gestartet' : 'Auf {p} geladen', { p: r.printer }));
+    } catch (e) {
+      toast(t('Senden fehlgeschlagen: {e}', { e: e.message }));
+    } finally {
+      busy.hide();
+    }
+  }
+
+  // Starting a print needs a second tap within 4 s – no accidental prints.
+  let armTimer = null;
+  function resetPrintButton() {
+    clearTimeout(armTimer); armTimer = null;
+    if (!$('#lsSendPrint')) return;
+    $('#lsSendPrint').textContent = t('Senden und drucken');
+    $('#lsSendPrint').classList.remove('warn');
+  }
+  function armPrint() {
+    if (!armTimer) {
+      $('#lsSendPrint').textContent = t('Wirklich drucken?');
+      $('#lsSendPrint').classList.add('warn');
+      armTimer = setTimeout(resetPrintButton, 4000);
+      return;
+    }
+    resetPrintButton();
+    send(true);
+  }
+
+  return { open, invalidate, refreshPrinters };
+}

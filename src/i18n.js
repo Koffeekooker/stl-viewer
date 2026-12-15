@@ -251,6 +251,11 @@ const DICT = {};
 for (const [k, v] of Object.entries(I18N[LANG] || {})) DICT[norm(k)] = v;
 
 /** t = "translate": look up the German key, then fill {name} placeholders. */
+/** More translations at run time (the Print Bridge adds those of its slicer). */
+export function addTranslations(lang, dict) {
+  if (lang === LANG) for (const [k, v] of Object.entries(dict)) DICT[norm(k)] = v;
+}
+
 export function t(key, params) {
   let s = (LANG !== 'de' && DICT[norm(key)]) || key;
   if (params) s = s.replace(/\{(\w+)\}/g, (m, k) => (params[k] ?? m));

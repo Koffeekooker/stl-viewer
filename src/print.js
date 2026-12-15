@@ -2,9 +2,12 @@
 //  Printing module – only built into the "Print Bridge" variant
 //  (build.sh --print). The plain STL Viewer does not contain this code.
 //
-//  Talks to the Print Bridge service on the Mac (repository print-bridge,
-//  folder server/): the Mac slices with OrcaSlicer and uploads the G-code
-//  to the printer (PrusaLink / Moonraker).
+//  Two ways (chips at the top, the last choice is remembered):
+//   - "Hier rechnen": the phone slices itself with the Mini-Slicer
+//     (slice-local.js); the Mac only passes the G-code on to the printer.
+//   - "An Mac senden": the Print Bridge service on the Mac (repository
+//     print-bridge, folder server/) slices with OrcaSlicer and uploads the
+//     G-code to the printer (PrusaLink / Moonraker).
 // =====================================================================
 
 /**
@@ -16,9 +19,11 @@
  *   currentFile()    – { name, size } of the loaded file
  *   closeSheets()
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
+ *   overAngle()      – overhang angle of the viewer (degrees from vertical)
  * Returns { open, invalidate }.
  */
 import { ICONS } from './icons.js';
+import { initLocalSlicer } from './slice-local.js';
 
 export function initPrint(ctx) {
   const { $, $$, toast, fmt, escapeHtml, t, busy } = ctx;
@@ -39,8 +44,11 @@ export function initPrint(ctx) {
       <div class="row"><button class="chip on" id="slConnect">Verbinden</button><button class="chip" id="slCancel">Abbrechen</button></div>
       <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.</p>
     </div>
-    <div id="printMain" style="display:none">
+    <div id="printBody" style="display:none">
       <h3>Drucken <button class="chip" id="slSettings" style="float:right;padding:4px 10px;font-size:13px">⚙ Verbindung</button></h3>
+      <div class="tabs"><button data-where="local">Hier rechnen</button><button data-where="mac">An Mac senden</button></div>
+      <div id="printLocal"></div>
+    <div id="printMain" style="display:none">
       <div class="row"><select id="slPrinter" class="wide"></select></div>
       <div class="row"><select id="slProcess" class="wide"></select></div>
       <div class="row"><select id="slFilament" class="wide"></select></div>
@@ -66,11 +74,12 @@ export function initPrint(ctx) {
       </div>
       <p class="hint">Gesliced wird das Modell genau so, wie es hier liegt (nur sichtbare Teile).</p>
     </div>
+    </div>
   </div>`);
 
   // ---------- state ----------
   const KEY = 'printbridge.slicer';
-  const slicer = Object.assign({ url: '', token: '', last: {} }, load());
+  const slicer = Object.assign({ url: '', token: '', last: {}, where: 'local' }, load());
   let info = null;           // /api/info
   let lastJob = null;        // result of the last slice
   const opts = { supports: 'profile', brim: 'profile' };
@@ -97,14 +106,32 @@ export function initPrint(ctx) {
 
   function showSetup(on) {
     $('#printSetup').style.display = on ? 'block' : 'none';
-    $('#printMain').style.display = on ? 'none' : 'block';
+    $('#printBody').style.display = on ? 'none' : 'block';
     if (on) { $('#slUrl').value = slicer.url; $('#slToken').value = slicer.token; }
   }
+
+  // ---------- "Hier rechnen" / "An Mac senden" ----------
+  // Bed in the 3D view: the chosen Mac printer, or the CORE One when slicing here
+  let shownBed = null;
+  function showBed(b) {
+    const k = `${b.name}|${b.x}|${b.y}|${b.z}`;
+    if (k !== shownBed) { shownBed = k; ctx.setPrinterBed(b); }
+  }
+  const local = initLocalSlicer({ ...ctx, setPrinterBed: showBed }, {
+    api, info: () => info, connect, showSetup,
+  });
+  function showWhere() {
+    $$('[data-where]').forEach(b => b.classList.toggle('on', b.dataset.where === slicer.where));
+    $('#printLocal').style.display = slicer.where === 'local' ? 'block' : 'none';
+    $('#printMain').style.display = slicer.where === 'mac' ? 'block' : 'none';
+  }
+  $$('[data-where]').forEach(b => (b.onclick = () => { slicer.where = b.dataset.where; save(); open(); }));
 
   async function connect(quiet = false) {
     try {
       info = await (await api('/api/info')).json();
       fillPrinters();
+      local.refreshPrinters();
       showSetup(false);
       return true;
     } catch (e) {
@@ -114,9 +141,17 @@ export function initPrint(ctx) {
   }
 
   async function open() {
+    showWhere();
+    if (slicer.where === 'local') {
+      showSetup(false);
+      await local.open();
+      if (!info && slicer.url && slicer.token) connect(true);   // only needed for sending
+      return;
+    }
     if (!slicer.url || !slicer.token) { showSetup(true); return; }
     showSetup(false);
-    if (!info && !(await connect())) showSetup(true);
+    if (info) fillPresets();
+    else if (!(await connect())) showSetup(true);
   }
 
   $('#slConnect').onclick = async () => {
@@ -125,7 +160,7 @@ export function initPrint(ctx) {
     slicer.token = $('#slToken').value.trim();
     if (await connect()) { save(); toast(t('Mit dem Mac verbunden')); }
   };
-  $('#slCancel').onclick = () => { if (info) showSetup(false); else ctx.closeSheets(); };
+  $('#slCancel').onclick = () => { if (info || slicer.where === 'local') showSetup(false); else ctx.closeSheets(); };
   $('#slSettings').onclick = () => showSetup(true);
 
   // ---------- printer / preset selection ----------
@@ -143,7 +178,7 @@ export function initPrint(ctx) {
     $('#slProcess').innerHTML = p.processes.map(x => opt(x, p.processes.includes(mem.process) ? mem.process : p.default_process)).join('');
     $('#slFilament').innerHTML = p.filaments.map(x => opt(x, p.filaments.includes(mem.filament) ? mem.filament : p.default_filament)).join('');
     $('#slSend').style.display = $('#slSendPrint').style.display = p.upload === 'none' ? 'none' : '';
-    if (p.bed) ctx.setPrinterBed({ name: p.name, x: p.bed[0], y: p.bed[1], z: p.bed[2] });
+    if (p.bed && slicer.where === 'mac') showBed({ name: p.name, x: p.bed[0], y: p.bed[1], z: p.bed[2] });
     invalidate();
   }
   $('#slPrinter').onchange = () => { slicer.last.printer = $('#slPrinter').value; save(); fillPresets(); };
@@ -167,6 +202,7 @@ export function initPrint(ctx) {
   function invalidate() {
     lastJob = null;
     $('#slResult').style.display = 'none';
+    local?.invalidate();
   }
 
   // ---------- slice ----------
