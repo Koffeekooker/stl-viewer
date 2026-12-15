@@ -160,7 +160,12 @@ export function initPrint(ctx) {
     slicer.token = $('#slToken').value.trim();
     if (await connect()) { save(); toast(t('Mit dem Mac verbunden')); }
   };
-  $('#slCancel').onclick = () => { if (info || slicer.where === 'local') showSetup(false); else ctx.closeSheets(); };
+  // Cancel never traps the user in this form: without a Mac connection the sheet goes back
+  // to "Hier rechnen" (the remembered tab, too), otherwise to the tab that was open.
+  $('#slCancel').onclick = () => {
+    if (!info && slicer.where === 'mac') { slicer.where = 'local'; save(); }
+    open();
+  };
   $('#slSettings').onclick = () => showSetup(true);
 
   // ---------- printer / preset selection ----------
