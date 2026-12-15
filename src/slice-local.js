@@ -14,7 +14,7 @@
 //  (POST /api/gcode, then /api/jobs/{job}/send), because a page on
 //  HTTPS may not talk to PrusaLink (plain HTTP) directly.
 // =====================================================================
-import { Box3, DoubleSide, DirectionalLight, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Sphere, Vector3, WebGLRenderer } from 'three';
+import { BufferAttribute, BufferGeometry, DoubleSide, DirectionalLight, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { addTranslations } from './i18n.js';
 import { initGcodePreview, parseGcode } from './gcode-preview.js';
 
@@ -198,12 +198,25 @@ export function initLocalSlicer(ctx, mac) {
   }
 
   // ---------- thumbnails for the printer display ----------
-  // Rendered from the model as shown in the viewer: iso view, transparent background,
-  // at twice the size and scaled down (smooth edges). Rows bottom-up, as Orca expects.
+  // Rendered from the STL that goes to the slicer (so they show exactly what is sliced, and
+  // nothing here depends on how the viewer keeps its parts): iso view, transparent
+  // background, at twice the size and scaled down (smooth edges). Rows bottom-up, as Orca expects.
+  function stlGeometry(buf) {
+    const dv = new DataView(buf), n = dv.getUint32(80, true);
+    const pos = new Float32Array(n * 9);
+    for (let i = 0, o = 96; i < n; i++, o += 50)            // skip the 12-byte normal of each triangle
+      for (let v = 0; v < 9; v++) pos[i * 9 + v] = dv.getFloat32(o + v * 4, true);
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(pos, 3));
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    return g;
+  }
+
   let thumbRenderer = null;
-  function renderThumbnails(sizes) {
-    const parts = ctx.visibleParts();
-    if (!parts.length) return [];
+  function renderThumbnails(stl, sizes) {
+    const geom = stlGeometry(stl);
+    if (!geom.attributes.position.count) return [];
     thumbRenderer ||= new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     const r = thumbRenderer;
     r.setPixelRatio(1);
@@ -214,16 +227,8 @@ export function initLocalSlicer(ctx, mac) {
     scene.add(sun);
     // both sides: models with flipped triangles still look solid
     const mat = new MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.55, metalness: 0.05, side: DoubleSide });
-    const box = new Box3();
-    for (const p of parts) {
-      p.front.updateMatrixWorld(true);
-      const m = new Mesh(p.geom, mat);
-      m.matrixAutoUpdate = false;
-      m.matrix.copy(p.front.matrixWorld);
-      scene.add(m);
-      box.union(new Box3().setFromObject(p.front, true));
-    }
-    const sphere = box.getBoundingSphere(new Sphere());
+    scene.add(new Mesh(geom, mat));
+    const sphere = geom.boundingSphere;
     const dir = new Vector3(1, -1.6, 1.15).normalize();
     const out = [];
     const c2 = document.createElement('canvas');
@@ -249,6 +254,7 @@ export function initLocalSlicer(ctx, mac) {
       out.push({ w, h, rgba });
     }
     mat.dispose();
+    geom.dispose();
     return out;
   }
 
@@ -258,7 +264,10 @@ export function initLocalSlicer(ctx, mac) {
   cancelBtn.className = 'chip';
   cancelBtn.textContent = 'Abbrechen';
   cancelBtn.style.display = 'none';
-  $('#busy .card').appendChild(cancelBtn);
+  // (if the viewer's progress card ever changes, the button still shows, at the bottom of the screen)
+  const card = document.querySelector('#busy .card');
+  if (card) card.appendChild(cancelBtn);
+  else Object.assign(document.body.appendChild(cancelBtn).style, { position: 'fixed', left: '50%', bottom: '90px', transform: 'translateX(-50%)', zIndex: 40 });
 
   const stlName = () => {
     const n = (ctx.currentFile()?.name || 'modell').replace(/\.[^.]+$/, '');
@@ -287,7 +296,7 @@ export function initLocalSlicer(ctx, mac) {
       if (canceled) throw Object.assign(new Error('canceled'), { canceled: true });
       const settings = { ...st.settings, overAngle: ctx.overAngle() };
       const stl = await ctx.exportSTL().arrayBuffer();
-      const thumbnails = renderThumbnails(S.THUMBNAILS);
+      const thumbnails = renderThumbnails(stl, S.THUMBNAILS);
       const name = stlName();
       busy.set(t('Slicen …'), 0);
       const r = await client.slice({

@@ -13,10 +13,16 @@ Zuletzt geöffnete Dateien (offline gespeichert) · Android „Teilen → STL Vi
 
 - **STL Viewer** (dieses Repo): für unterwegs, Drucker auf der Arbeit oder bei Freunden.
 - **Print Bridge** ([print-bridge](https://github.com/Koffeekooker/print-bridge)): dieselbe App plus
-  Knopf **Drucken** – slicen auf dem eigenen Mac mit OrcaSlicer und direkt an die eigenen Drucker senden.
+  Knopf **Drucken** – slicen auf dem Handy (Mini-Slicer) oder auf dem eigenen Mac mit OrcaSlicer und
+  direkt an die eigenen Drucker senden.
 
-Der gesamte App-Quellcode liegt hier. Die Druck-Funktion steckt in `src/print.js` und wird nur in die
-Print-Bridge-Variante eingebaut (`__PRINT__` beim Bauen); der STL Viewer enthält sie nicht.
+Der gesamte App-Quellcode liegt hier. Die Druck-Funktion steckt in `src/print.js`, `src/slice-local.js` und
+`src/gcode-preview.js` und wird nur in die Print-Bridge-Variante eingebaut (`__PRINT__` beim Bauen); der
+STL Viewer enthält sie nicht.
+
+**Jede Änderung hier wird in die Print Bridge nachgezogen:** `./publish-print-bridge.sh ../print-bridge`
+(prüft vorher, ob alles da ist, worauf die Print Bridge angewiesen ist, und bricht sonst ab), danach in
+print-bridge `bash slicer/web/app-test.sh`. Was die Print Bridge vom Viewer braucht: [`CLAUDE.md`](CLAUDE.md).
 
 ## Aufbau
 - `index.html` – Oberfläche (HTML + CSS), für beide Apps gleich
