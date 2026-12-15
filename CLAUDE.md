@@ -27,6 +27,8 @@ Ingo will keine getrennten Codebasen. Deshalb gilt bei **jeder** Änderung am ST
   Veröffentlichen ersetzt; alte Caches dürfen nur über `k.startsWith(PREFIX + '-')` gelöscht werden,
   sonst verschwindet der Offline-Speicher des Slicers (`printbridge.slicer-…`). Die Print Bridge lädt
   vor `sw.js` ihr `sw-slicer.js`, das die globale Konstante `VERSION` benutzt.
+- Startbildschirm der Print Bridge: `build.sh print` setzt `__VERSION__` auf `vNN · @BUILD@`;
+  `publish-print-bridge.sh` ersetzt `@BUILD@` durch dieselbe Kennung wie in `sw.js` (z. B. `v14 · b0b3b2f4`).
 - `src/i18n.js`: `addTranslations()` muss bleiben (Texte des Slicers).
 - Der STL Viewer selbst enthält nichts vom Slicer: nach `./build.sh` darf `app.js` weder
   `vendor/slicer` noch `lsSlice` enthalten.

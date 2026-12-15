@@ -22,6 +22,9 @@ fail() { echo "STOP: $*"; echo "Print Bridge NOT changed."; exit 1; }
 # Version = viewer version + short hash, e.g. "v5-6e6f8ab3"
 VIEWER_V=$(sed -n "s/.*const VERSION = PREFIX + '-\(v[0-9]*\)'.*/\1/p" sw.js)
 HASH=$(cat "$B/app.js" index.html | sha1sum | cut -c1-8)
+# Splash screen of the Print Bridge: "Version v14 · <HASH>", so an update is visible on the phone
+grep -q "@BUILD@" "$B/app.js" || fail "app.js: placeholder @BUILD@ for the version is missing (build.sh)"
+sed -i.bak "s/@BUILD@/$HASH/g" "$B/app.js" && rm -f "$B/app.js.bak"
 sed -e "s/const PREFIX = 'stlviewer';/const PREFIX = 'printbridge';/" \
     -e "s/const VERSION = PREFIX + '-v[0-9]*';.*/const VERSION = PREFIX + '-$VIEWER_V-$HASH';   \/\/ set by publish-print-bridge.sh/" \
     sw.js > "$B/sw.js"
