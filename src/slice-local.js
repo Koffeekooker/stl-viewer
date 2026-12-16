@@ -44,6 +44,10 @@ const stage = text => STAGES.find(([en]) => text.startsWith(en))?.[1] || text;
 const en = () => ({
   'Hier rechnen': 'Slice here', 'An Mac senden': 'Send to Mac',
   'Drucker': 'Printer', 'Profil': 'Profile', 'Filament': 'Filament',
+  'Bett': 'Bed', '1. Schicht': '1st layer', 'danach': 'then',
+  'Betttemperatur aus dem Filamentprofil.': 'Bed temperature from the filament profile.',
+  'Betttemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Bed temperature set by hand – filament profile: {f} / {o} °C.',
+  'Bett (1. Schicht / danach)': 'Bed (1st layer / then)',
   'Wände': 'Walls', 'Infill': 'Infill', 'Muster': 'Pattern', 'Brim': 'Brim', 'Abstand': 'Gap', 'Stützen': 'Supports',
   'Aus': 'Off', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
   'Slicen starten': 'Start slicing',
@@ -111,6 +115,11 @@ export function initLocalSlicer(ctx, mac) {
       <div class="row"><span class="lbl">Drucker</span><select id="lsPrn" style="flex:1">${options(Object.keys(S.PRINTERS), s.printer, k => S.PRINTERS[k].label)}</select></div>
       <div class="row"><span class="lbl">Profil</span><select id="lsProc" style="flex:1">${options(P.processes, s.process, S.processLabel)}</select></div>
       <div class="row"><span class="lbl">Filament</span><select id="lsFil" style="flex:1">${options(S.FILAMENTS, s.filament)}</select></div>
+      <div class="row"><span class="lbl">Bett</span>
+        <span class="lbl" style="min-width:0">1. Schicht</span><input class="txt" id="lsBedF" inputmode="numeric" autocomplete="off" style="width:58px">
+        <span class="lbl" style="min-width:0">danach</span><input class="txt" id="lsBedO" inputmode="numeric" autocomplete="off" style="width:58px">
+        <span>°C</span><button class="chip" id="lsBedReset" style="display:none">Profil</button></div>
+      <p class="hint" id="lsBedHint"></p>
       <div class="row"><span class="lbl">Wände</span><select id="lsWalls">${options(WALLS, s.walls)}</select>
         <span class="lbl" style="min-width:0">Infill</span><select id="lsInfill">${options(INFILL, s.infill, v => `${v} %`)}</select></div>
       <div class="row"><span class="lbl">Muster</span>
@@ -140,10 +149,22 @@ export function initLocalSlicer(ctx, mac) {
     $('#lsPrn').onchange = () => {
       st.settings.printer = $('#lsPrn').value;
       st.settings.process = '';           // the new printer's default profile
+      st.settings.bedFirst = st.settings.bedOther = null;
       save(); build(); invalidate(); refreshPrinters(); ctx.setPrinterBed(printer().bed);
     };
     bindSel('#lsProc', 'process', String);
-    bindSel('#lsFil', 'filament', String);
+    $('#lsFil').onchange = () => {           // another material: its own bed temperature again
+      Object.assign(st.settings, { filament: $('#lsFil').value, bedFirst: null, bedOther: null });
+      changed(); loadBed();
+    };
+    for (const [sel, key] of [['#lsBedF', 'bedFirst'], ['#lsBedO', 'bedOther']])
+      $(sel).onchange = () => {
+        const v = parseInt($(sel).value, 10), p = profBed?.[key === 'bedFirst' ? 'first' : 'other'];
+        const [lo, hi] = S.BED_RANGE;
+        st.settings[key] = Number.isInteger(v) && v >= lo && v <= hi && v !== p ? v : null;
+        changed(); showBed();
+      };
+    $('#lsBedReset').onclick = () => { st.settings.bedFirst = st.settings.bedOther = null; changed(); showBed(); };
     bindSel('#lsWalls', 'walls');
     bindSel('#lsInfill', 'infill');
     for (const [attr, key, conv] of [['lspat', 'pattern', String], ['lsbrim', 'brimWidth', Number],
@@ -157,6 +178,30 @@ export function initLocalSlicer(ctx, mac) {
     $('#lsSendPrint').onclick = armPrint;
     $('#lsPrinter').onchange = () => { st.printer = $('#lsPrinter').value; save(); };
     marks();
+    loadBed();
+  }
+
+  // ---------- bed temperature: from the filament profile, or typed in ----------
+  let profBed = null;
+  async function loadBed() {
+    const want = `${st.settings.printer}|${st.settings.filament}`;
+    try {
+      const b = await S.profileBed(st.settings);
+      if (want === `${st.settings.printer}|${st.settings.filament}`) { profBed = b; showBed(); }
+    } catch { profBed = null; showBed(); }
+  }
+  function showBed() {
+    if (!$('#lsBedF')) return;
+    const s = st.settings, p = profBed || {};
+    const own = s.bedFirst !== null || s.bedOther !== null;
+    $('#lsBedF').value = s.bedFirst ?? p.first ?? '';
+    $('#lsBedO').value = s.bedOther ?? p.other ?? '';
+    $('#lsBedF').classList.toggle('on', s.bedFirst !== null);
+    $('#lsBedO').classList.toggle('on', s.bedOther !== null);
+    $('#lsBedReset').style.display = own ? '' : 'none';
+    $('#lsBedHint').textContent = !profBed ? '' : own
+      ? t('Betttemperatur von Hand – im Filamentprofil: {f} / {o} °C.', { f: p.first, o: p.other })
+      : t('Betttemperatur aus dem Filamentprofil.');
   }
 
   function marks() {
@@ -344,6 +389,7 @@ export function initLocalSlicer(ctx, mac) {
       [t('Druckzeit'), fmtTime(result.timeS)],
       [t('Filament'), stats.filamentG != null ? `${fmt(stats.filamentG, 1)} g · ${fmt((stats.filamentMm ?? 0) / 1000, 2)} m` : '–'],
       [t('Schichten'), stats.layers ?? '–'],
+      [t('Bett (1. Schicht / danach)'), stats.bedFirst != null ? `${stats.bedFirst} / ${stats.bedOther} °C` : '–'],
       [t('Rechenzeit'), `${fmt(result.seconds, 1)} s`],
     ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
     $('#lsResult').style.display = 'block';
