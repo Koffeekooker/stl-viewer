@@ -136,7 +136,7 @@ const COL_ERR = [null, new THREE.Color(1, 0.12, 0.12), new THREE.Color(1, 0.2, 0
 const settings = Object.assign({
   color: '#ff8a1f', printer: 'coreone', material: 'petg', dia: '1.75',
   bed: true, edges: false, ortho: false, wire: false,
-  overOn: false, overAngle: 45, thinLimit: 0.72,
+  overOn: false, overAngle: 45, thinLimit: 0.72, rotStep: 90,
 }, loadSettings());
 
 function loadSettings() {
@@ -1720,8 +1720,27 @@ $('#colorPick').oninput = e => {
 };
 $('#partsAll').onclick = () => { parts.forEach(p => setPartVisible(p, true, false)); afterVisibilityChange(); };
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
-$$('[data-rot]').forEach(b => (b.onclick = () =>
-  rotateModel(new THREE.Quaternion().setFromAxisAngle(AXES[b.dataset.rot], Math.PI / 2))));
+// Rotation step: 22.5°, 45°, 90° or a free angle (remembered); X/Y/Z −/+ rotate by it
+const ROT_STEPS = [22.5, 45, 90];
+function markRotStep() {
+  const free = !ROT_STEPS.includes(settings.rotStep);
+  $$('[data-rstep]').forEach(b => b.classList.toggle('on', +b.dataset.rstep === settings.rotStep));
+  $('#rotFree').classList.toggle('on', free);
+  if (free) $('#rotFree').value = fmt(settings.rotStep, 1);
+}
+$$('[data-rstep]').forEach(b => (b.onclick = () => {
+  settings.rotStep = +b.dataset.rstep; saveSettings();
+  $('#rotFree').value = ''; markRotStep();
+}));
+$('#rotFree').onchange = () => {
+  const v = parseFloat($('#rotFree').value.replace(',', '.'));
+  if (v > 0 && v <= 360) { settings.rotStep = v; saveSettings(); }
+  else $('#rotFree').value = '';
+  markRotStep();
+};
+markRotStep();
+$$('[data-rot]').forEach(b => (b.onclick = () => rotateModel(new THREE.Quaternion()
+  .setFromAxisAngle(AXES[b.dataset.rot], +b.dataset.dir * THREE.MathUtils.degToRad(settings.rotStep)))));
 $('#btnLayFlat').onclick = () => {
   if (tapMode === 'flat') { setTapMode(null); return; }   // second tap cancels
   closeSheets(); setTapMode('flat');

@@ -8,8 +8,9 @@
 //  service worker (sw-slicer.js), which also sends the headers for
 //  cross-origin isolation that the slicer's threads need.
 //
-//  Eight settings on the phone (Lastenheft), everything else comes
-//  unchanged from Orca's system profiles for the CORE One.
+//  The phone settings of the Lastenheft (version 1.1: printer, process
+//  profile, filament, walls, infill + pattern, brim, supports); everything
+//  else, layer heights included, comes unchanged from Orca's system profiles.
 //  Sending goes through the Print Bridge service on the Mac
 //  (POST /api/gcode, then /api/jobs/{job}/send), because a page on
 //  HTTPS may not talk to PrusaLink (plain HTTP) directly.
@@ -17,18 +18,16 @@
 import { BufferAttribute, BufferGeometry, DoubleSide, DirectionalLight, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { addTranslations } from './i18n.js';
 import { initGcodePreview, parseGcode } from './gcode-preview.js';
+import { INFILL_ICONS } from './slicer-icons.js';
 
 const base = () => new URL('vendor/slicer/', document.baseURI).href;
 const KEY = 'printbridge.minislicer';
 
-// Value lists for the selects (ranges from the Lastenheft)
-const steps = (a, b, d) => Array.from({ length: Math.round((b - a) / d) + 1 }, (_, i) => +(a + i * d).toFixed(2));
-const LAYER = /* @__PURE__ */ steps(0.08, 0.28, 0.02);
-const FIRST = /* @__PURE__ */ steps(0.10, 0.30, 0.02);
+// Value lists for the selects (Lastenheft); printers, profiles, patterns and brim values
+// come from slicer-settings.js of the slicer
 const WALLS = [1, 2, 3, 4, 5, 6];
 const INFILL = [0, 5, 10, 15, 20, 25, 30, 35, 40, 50, 60, 70, 80, 90, 100];
-const BRIM_W = /* @__PURE__ */ steps(2, 10, 1);
-const BRIM_TEXT = { off: 'Aus', outer: 'Außen', outer_inner: 'Außen + innen' };
+const PATTERN_TEXT = { crosshatch: 'Cross Hatch', gyroid: 'Gyroid', adaptivecubic: 'Adaptive Cubic' };
 
 // Orca's progress texts (some with a layer number) -> short German texts, by prefix
 const STAGES = [
@@ -44,14 +43,16 @@ const stage = text => STAGES.find(([en]) => text.startsWith(en))?.[1] || text;
 // English texts (a function, so that the STL Viewer build drops them)
 const en = () => ({
   'Hier rechnen': 'Slice here', 'An Mac senden': 'Send to Mac',
-  'Filament': 'Filament', 'Prozess': 'Process', 'Schicht': 'Layer', 'Erste': 'First',
-  'Wände': 'Walls', 'Infill': 'Infill', 'Brim': 'Brim', 'Stützen': 'Supports',
-  'Aus': 'Off', 'Außen': 'Outer', 'Außen + innen': 'Outer + inner', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
+  'Drucker': 'Printer', 'Profil': 'Profile', 'Filament': 'Filament',
+  'Wände': 'Walls', 'Infill': 'Infill', 'Muster': 'Pattern', 'Brim': 'Brim', 'Abstand': 'Gap', 'Stützen': 'Supports',
+  'Aus': 'Off', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
   'Slicen starten': 'Start slicing',
   'Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.':
     'Organic supports from {w}° overhang – as set under Check → Overhang.',
-  'Gesliced wird auf dem Handy, das Modell so, wie es hier liegt. Drucker: Prusa CORE One, 0,4-mm-Düse.':
-    'Sliced on the phone, the model as it is shown here. Printer: Prusa CORE One, 0.4 mm nozzle.',
+  'Gesliced wird auf dem Handy, das Modell so, wie es hier liegt, in der Mitte des Druckbetts. Schichthöhen kommen aus dem Profil.':
+    'Sliced on the phone, the model as it is shown here, in the middle of the bed. Layer heights come from the profile.',
+  'Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.':
+    'This printer is not in the Mac configuration (config.toml) – download the G-code and load it on the printer.',
   'Vorschau': 'Preview', 'G-Code herunterladen': 'Download G-code',
   'An Drucker senden': 'Send to printer', 'Senden und drucken': 'Send and print', 'Wirklich drucken?': 'Really print?',
   'Rechenzeit': 'Slicing time', 'Druckzeit': 'Print time', 'Schichten': 'Layers',
@@ -64,7 +65,6 @@ const en = () => ({
     'The slicer needs the app to restart once, so it may use several processor cores.',
   'Neu laden': 'Reload',
   'Zum Senden mit dem Mac verbinden (⚙ Verbindung).': 'To send, connect to the Mac (⚙ Connection).',
-  'Kein CORE One in der Mac-Konfiguration (config.toml).': 'No CORE One in the Mac configuration (config.toml).',
   'Sende an den Mac …': 'Sending to the Mac …', 'Sende an den Drucker …': 'Sending to the printer …',
   'Lese G-Code …': 'Reading G-code …',
   'Schicht {n} / {m} · Z {z} mm': 'Layer {n} / {m} · Z {z} mm',
@@ -81,8 +81,11 @@ const en = () => ({
 export function initLocalSlicer(ctx, mac) {
   const { $, $$, toast, fmt, escapeHtml, t, busy } = ctx;
   addTranslations('en', en());
+  // infill pictures in the pattern chips (print build only, so not in index.html)
+  document.head.insertAdjacentHTML('beforeend',
+    '<style>.lsPatIc svg{width:22px;height:22px;vertical-align:-6px;margin-right:5px}</style>');
   const root = $('#printLocal');
-  let S = null;              // slicer-settings.js (lists, defaults, CORE One names)
+  let S = null;              // slicer-settings.js (printers, profiles, defaults)
   let client = null;         // minislicer-client.js
   let result = null;         // { gcode, stats, seconds, name, settings, job, jobPrinter, parsed }
   let running = false;
@@ -97,19 +100,25 @@ export function initLocalSlicer(ctx, mac) {
     vals.map(v => `<option value="${escapeHtml(String(v))}" ${String(v) === String(cur) ? 'selected' : ''}>${escapeHtml(String(show(v)))}</option>`).join('');
   const mm = v => `${fmt(v, 2)} mm`;
 
+  const printer = () => S.PRINTERS[st.settings.printer];
+
   function build() {
-    const s = { ...S.DEFAULTS, ...st.settings };
+    st.settings = S.normalize(st.settings);
+    const s = st.settings, P = printer();
+    const chips = (attr, vals, show) => vals.map(v =>
+      `<button class="chip" data-${attr}="${escapeHtml(String(v))}">${show(v)}</button>`).join('');
     root.innerHTML = `
+      <div class="row"><span class="lbl">Drucker</span><select id="lsPrn" style="flex:1">${options(Object.keys(S.PRINTERS), s.printer, k => S.PRINTERS[k].label)}</select></div>
+      <div class="row"><span class="lbl">Profil</span><select id="lsProc" style="flex:1">${options(P.processes, s.process, S.processLabel)}</select></div>
       <div class="row"><span class="lbl">Filament</span><select id="lsFil" style="flex:1">${options(S.FILAMENTS, s.filament)}</select></div>
-      <div class="row"><span class="lbl">Prozess</span>
-        <button class="chip" data-lsproc="STRUCTURAL">STRUCTURAL</button><button class="chip" data-lsproc="SPEED">SPEED</button></div>
-      <div class="row"><span class="lbl">Schicht</span><select id="lsLayer">${options(LAYER, s.layerHeight, mm)}</select>
-        <span class="lbl" style="min-width:0">Erste</span><select id="lsFirst">${options(FIRST, s.firstLayer, mm)}</select></div>
       <div class="row"><span class="lbl">Wände</span><select id="lsWalls">${options(WALLS, s.walls)}</select>
         <span class="lbl" style="min-width:0">Infill</span><select id="lsInfill">${options(INFILL, s.infill, v => `${v} %`)}</select></div>
+      <div class="row"><span class="lbl">Muster</span>
+        ${chips('lspat', S.INFILL_PATTERNS, v => `<span class="lsPatIc" aria-hidden="true">${INFILL_ICONS[v] || ''}</span>${escapeHtml(PATTERN_TEXT[v] || v)}`)}</div>
       <div class="row"><span class="lbl">Brim</span>
-        <select id="lsBrim">${options(['off', 'outer', 'outer_inner'], s.brim, v => BRIM_TEXT[v])}</select>
-        <select id="lsBrimW">${options(BRIM_W, s.brimWidth, v => `${v} mm`)}</select></div>
+        ${chips('lsbrim', S.BRIM_WIDTHS, v => v ? `${v} mm` : escapeHtml(t('Aus')))}</div>
+      <div class="row" id="lsGapRow"><span class="lbl">Abstand</span>
+        ${chips('lsgap', S.BRIM_GAPS, v => `${fmt(v, 1)} mm`)}</div>
       <div class="row"><span class="lbl">Stützen</span>
         <button class="chip" data-lssup="off">Aus</button><button class="chip" data-lssup="bed">Vom Bett</button>
         <button class="chip" data-lssup="everywhere">Überall</button></div>
@@ -122,22 +131,24 @@ export function initLocalSlicer(ctx, mac) {
         <div class="row" style="margin-top:10px">
           <button class="chip" id="lsPreview">Vorschau</button><button class="chip" id="lsDownload">G-Code herunterladen</button></div>
         <div class="row" id="lsPrinterRow"><select id="lsPrinter" class="wide"></select></div>
-        <div class="row"><button class="chip" id="lsSend">An Drucker senden</button><button class="chip" id="lsSendPrint">Senden und drucken</button></div>
+        <div class="row" id="lsSendRow"><button class="chip" id="lsSend">An Drucker senden</button><button class="chip" id="lsSendPrint">Senden und drucken</button></div>
         <p class="hint" id="lsSendHint"></p>
       </div>
-      <p class="hint">Gesliced wird auf dem Handy, das Modell so, wie es hier liegt. Drucker: Prusa CORE One, 0,4-mm-Düse.</p>`;
-    st.settings = s;
+      <p class="hint">Gesliced wird auf dem Handy, das Modell so, wie es hier liegt, in der Mitte des Druckbetts. Schichthöhen kommen aus dem Profil.</p>`;
 
     const bindSel = (sel, key, conv = Number) => ($(sel).onchange = () => { st.settings[key] = conv($(sel).value); changed(); });
+    $('#lsPrn').onchange = () => {
+      st.settings.printer = $('#lsPrn').value;
+      st.settings.process = '';           // the new printer's default profile
+      save(); build(); invalidate(); refreshPrinters(); ctx.setPrinterBed(printer().bed);
+    };
+    bindSel('#lsProc', 'process', String);
     bindSel('#lsFil', 'filament', String);
-    bindSel('#lsLayer', 'layerHeight');
-    bindSel('#lsFirst', 'firstLayer');
     bindSel('#lsWalls', 'walls');
     bindSel('#lsInfill', 'infill');
-    bindSel('#lsBrimW', 'brimWidth');
-    bindSel('#lsBrim', 'brim', String);
-    for (const [attr, key] of [['lsproc', 'process'], ['lssup', 'supports']])
-      $$(`[data-${attr}]`).forEach(b => (b.onclick = () => { st.settings[key] = b.dataset[attr]; changed(); }));
+    for (const [attr, key, conv] of [['lspat', 'pattern', String], ['lsbrim', 'brimWidth', Number],
+                                     ['lsgap', 'brimGap', Number], ['lssup', 'supports', String]])
+      $$(`[data-${attr}]`).forEach(b => (b.onclick = () => { st.settings[key] = conv(b.dataset[attr]); changed(); }));
     $('#lsSlice').onclick = run;
     $('#lsReload').onclick = () => location.reload();
     $('#lsPreview').onclick = showPreview;
@@ -150,9 +161,9 @@ export function initLocalSlicer(ctx, mac) {
 
   function marks() {
     const s = st.settings;
-    $$('[data-lsproc]').forEach(b => b.classList.toggle('on', b.dataset.lsproc === s.process));
-    $$('[data-lssup]').forEach(b => b.classList.toggle('on', b.dataset.lssup === s.supports));
-    $('#lsBrimW').disabled = s.brim === 'off';
+    const mark = (attr, v) => $$(`[data-${attr}]`).forEach(b => b.classList.toggle('on', b.dataset[attr] === String(v)));
+    mark('lspat', s.pattern); mark('lsbrim', s.brimWidth); mark('lsgap', s.brimGap); mark('lssup', s.supports);
+    $('#lsGapRow').style.display = s.brimWidth > 0 ? '' : 'none';
     $('#lsSupHint').textContent = s.supports === 'off' ? '' :
       t('Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.', { w: ctx.overAngle() });
     $('#lsIso').style.display = self.crossOriginIsolated ? 'none' : 'block';
@@ -169,7 +180,7 @@ export function initLocalSlicer(ctx, mac) {
 
   let loading = null;
   async function open() {
-    if (S) ctx.setPrinterBed(S.BED);
+    if (S) ctx.setPrinterBed(printer().bed);
     if (!S) {
       loading ||= import(/* the slicer is not part of app.js */ base() + 'slicer-settings.js');
       try {
@@ -181,7 +192,7 @@ export function initLocalSlicer(ctx, mac) {
       }
       build();
       refreshPrinters();
-      ctx.setPrinterBed(S.BED);
+      ctx.setPrinterBed(printer().bed);
     } else marks();
   }
 
@@ -189,12 +200,14 @@ export function initLocalSlicer(ctx, mac) {
   function refreshPrinters() {
     if (!S || !$('#lsPrinter')) return;
     const info = mac.info();
-    const ps = info ? info.printers.filter(p => p.machine === S.PRINTER && p.upload !== 'none') : [];
+    const machine = printer().machine;
+    const ps = info ? info.printers.filter(p => p.machine === machine && p.upload !== 'none') : [];
     $('#lsPrinter').innerHTML = ps.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
     if (ps.some(p => p.id === st.printer)) $('#lsPrinter').value = st.printer;
     $('#lsPrinterRow').style.display = ps.length > 1 ? '' : 'none';
+    $('#lsSendRow').style.display = info && !ps.length ? 'none' : '';
     $('#lsSendHint').textContent = !info ? t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')
-      : ps.length ? '' : t('Kein CORE One in der Mac-Konfiguration (config.toml).');
+      : ps.length ? '' : t('Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.');
   }
 
   // ---------- thumbnails for the printer display ----------
@@ -296,7 +309,7 @@ export function initLocalSlicer(ctx, mac) {
       if (canceled) throw Object.assign(new Error('canceled'), { canceled: true });
       const settings = { ...st.settings, overAngle: ctx.overAngle() };
       const stl = await ctx.exportSTL().arrayBuffer();
-      const thumbnails = renderThumbnails(stl, S.THUMBNAILS);
+      const thumbnails = renderThumbnails(stl, S.THUMBNAILS);   // same sizes for both printers
       const name = stlName();
       busy.set(t('Slicen …'), 0);
       const r = await client.slice({
@@ -350,10 +363,10 @@ export function initLocalSlicer(ctx, mac) {
     preview.show(result.parsed, fileName());
   }
 
-  // Printer-friendly file name, like the Mac service: name_PROCESS.gcode
+  // Printer-friendly file name, like the Mac service: name_0_20mm_STRUCTURAL.gcode
   const safe = (s, n) => s.replace(/[äöüÄÖÜß]/g, c => ({ ä: 'ae', ö: 'oe', ü: 'ue', Ä: 'Ae', Ö: 'Oe', Ü: 'Ue', ß: 'ss' }[c]))
     .replace(/[^A-Za-z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, n) || 'modell';
-  const fileName = () => `${safe(result.name.replace(/\.stl$/i, ''), 32)}_${result.settings.process}.gcode`;
+  const fileName = () => `${safe(result.name.replace(/\.stl$/i, ''), 32)}_${safe(S.processLabel(result.settings.process), 24)}.gcode`;
 
   function download() {
     if (!result) return;
@@ -370,7 +383,7 @@ export function initLocalSlicer(ctx, mac) {
     if (!mac.info() && !(await mac.connect(true))) { toast(t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')); mac.showSetup(true); return; }
     refreshPrinters();
     const pid = $('#lsPrinter').value;
-    if (!pid) { toast(t('Kein CORE One in der Mac-Konfiguration (config.toml).')); return; }
+    if (!pid) { toast(t('Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.')); return; }
     await busy.show(t('Sende an den Mac …'));
     try {
       if (!result.job || result.jobPrinter !== pid) {

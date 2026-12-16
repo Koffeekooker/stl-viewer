@@ -1,13 +1,16 @@
 // =====================================================================
 //  G-code preview for "Hier rechnen" (Print Bridge only): one layer at a
-//  time, seen from above, line types in colour. The layer below is drawn
-//  faintly for orientation. Pinch or mouse wheel zooms, one finger pans,
+//  time, seen from above, line types in colour. The three layers below are
+//  drawn in grey, fainter the deeper they are, for orientation. Pinch or mouse wheel zooms, one finger pans,
 //  double tap fits the part again.
 //
 //  Reads OrcaSlicer's G-code comments: ;LAYER_CHANGE, ;Z:, ;TYPE:.
 //  Extrusion = a move with positive E (relative E, M83, as Orca writes it
 //  for the Prusa printers). Arcs (G2/G3 with I/J) are split into short lines.
 // =====================================================================
+
+// Opacity of the layers below the shown one (1, 2, 3 layers down)
+const BELOW = [0.45, 0.25, 0.12];
 
 // Line type groups: label, colour. Orca's ;TYPE names map onto them.
 const GROUPS = [
@@ -198,8 +201,11 @@ export function initGcodePreview(ctx) {
     g2d.clearRect(0, 0, canvas.width, canvas.height);
     g2d.lineCap = 'round'; g2d.lineJoin = 'round';
     const width = Math.max(1, 0.42 * view.s);
-    const below = data.layers[layer - 1];
-    if (below) strokeLayer(below, getComputedStyle(root).color || '#888', width, 0.12, -1);
+    // the three layers below in grey, the deeper the fainter (drawn deepest first)
+    for (let d = BELOW.length; d >= 1; d--) {
+      const below = data.layers[layer - d];
+      if (below) strokeLayer(below, '#8a8a8a', width, BELOW[d - 1], -1);
+    }
     const L = data.layers[layer];
     for (let gq = 0; gq < GROUPS.length; gq++) if (!hidden.has(gq)) strokeLayer(L, GROUPS[gq][1], width, 1, gq);
     g2d.globalAlpha = 1;

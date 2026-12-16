@@ -77,6 +77,7 @@ export const I18N = {
     'Farbe': 'Colour',
     'Ausrichten': 'Orientation',
     'Fläche aufs Bett': 'Face on bed',
+    'Drehen um': 'Rotate by', 'frei °': 'free °',
     'Zurücksetzen': 'Reset',
     'Als STL speichern': 'Save as STL',
     'Die Ausrichtung wird pro Datei gemerkt. „Als STL speichern“ legt eine neue, ausgerichtete Datei in „Downloads“ ab.':
