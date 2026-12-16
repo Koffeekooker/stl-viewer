@@ -1,5 +1,5 @@
 // =====================================================================
-//  G-code preview for "Hier rechnen" (Print Bridge only): one layer at a
+//  G-code preview for the sheet "Slicen" (Print Bridge only): one layer at a
 //  time, seen from above, line types in colour. The three layers below are
 //  drawn in grey, fainter the deeper they are, for orientation. Pinch or mouse wheel zooms, one finger pans,
 //  double tap fits the part again.

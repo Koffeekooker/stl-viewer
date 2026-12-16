@@ -28,7 +28,7 @@ sed -i.bak "s/@BUILD@/$HASH/g" "$B/app.js" && rm -f "$B/app.js.bak"
 sed -e "s/const PREFIX = 'stlviewer';/const PREFIX = 'printbridge';/" \
     -e "s/const VERSION = PREFIX + '-v[0-9]*';.*/const VERSION = PREFIX + '-$VIEWER_V-$HASH';   \/\/ set by publish-print-bridge.sh/" \
     sw.js > "$B/sw.js"
-# Mini-Slicer ("Hier rechnen"): its service worker part runs first (cross-origin
+# Mini-Slicer ("Hier slicen"): its service worker part runs first (cross-origin
 # isolation, slicer cache); made by print-bridge/slicer/web/install-app.sh
 if [ -f "$T/sw-slicer.js" ]; then
   SW=$(cat "$B/sw.js")

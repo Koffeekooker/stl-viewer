@@ -1,5 +1,5 @@
 // =====================================================================
-//  Infill pattern pictures for "Hier rechnen" (Print Bridge only), taken
+//  Infill pattern pictures for the sheet "Slicen" (Print Bridge only), taken
 //  unchanged from OrcaSlicer 2.5.3 (resources/images/param_<pattern>.svg,
 //  AGPL-3.0) – only the colours follow the app theme (currentColor, --accent).
 // =====================================================================
