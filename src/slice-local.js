@@ -499,7 +499,18 @@ export function initLocalSlicer(ctx, mac) {
     invalidate();
     const settings = sliceSettings(), pr = presets(), name = stlName();
     const fd = new FormData();
-    fd.append('model', ctx.exportSTL(), name);
+    const stl = ctx.exportSTL();
+    fd.append('model', stl, name);
+    // Orca on the Mac writes no display thumbnails: render them here (sizes of the printer
+    // profile, from /api/info) and send them along as raw RGBA, rows bottom-up as Orca keeps them
+    const sizes = (m.thumbnails || []).map(([w, h]) => [w, h]);
+    if (sizes.length) {
+      try {
+        const pics = renderThumbnails(await stl.arrayBuffer(), sizes);
+        fd.append('thumbs', new Blob(pics.map(p => p.rgba)), 'thumbs.rgba');
+        fd.append('thumb_sizes', JSON.stringify(pics.map(p => [p.w, p.h])));
+      } catch { /* no WebGL: G-code without pictures, as before */ }
+    }
     fd.append('name', name);
     fd.append('printer', m.id);
     fd.append('process', pr.process);
