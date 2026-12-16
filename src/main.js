@@ -1735,7 +1735,7 @@ $$('[data-rstep]').forEach(b => (b.onclick = () => {
 $('#rotFree').onchange = () => {
   const v = parseFloat($('#rotFree').value.replace(',', '.'));
   if (v > 0 && v <= 360) { settings.rotStep = v; saveSettings(); }
-  else $('#rotFree').value = '';
+  if (!(v > 0 && v <= 360) || ROT_STEPS.includes(v)) $('#rotFree').value = '';   // a step value marks its chip
   markRotStep();
 };
 markRotStep();
