@@ -40,17 +40,40 @@ export function initPrint(ctx) {
   document.body.insertAdjacentHTML('beforeend', `
   <div class="sheet" id="sheetPrint">
     <div id="printSetup" style="display:none">
-      <h3>Mit dem Mac verbinden</h3>
+      <h3>Mit dem Mac verbinden <span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span></h3>
       <div class="row"><input class="txt" id="slUrl" placeholder="https://192.168.178.XX:8443" inputmode="url" autocomplete="off"></div>
       <div class="row"><input class="txt" id="slToken" placeholder="Schlüssel aus config.toml" autocomplete="off"></div>
       <div class="row"><button class="chip on" id="slConnect">Verbinden</button><button class="chip" id="slCancel">Abbrechen</button></div>
       <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.</p>
     </div>
     <div id="printBody" style="display:none">
-      <h3>Slicen <button class="chip" id="slSettings" style="float:right;padding:4px 10px;font-size:13px">⚙ Verbindung</button></h3>
+      <h3>Slicen <span style="float:right;display:flex;align-items:center;gap:8px"><span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span><button class="chip" id="slSettings" style="padding:4px 10px;font-size:13px">⚙ Verbindung</button></span></h3>
       <div id="printLocal"></div>
     </div>
   </div>`);
+
+  // Status of the Mac service next to its configuration: green = connected, red = not reachable
+  // (service stopped, or phone outside the home network), grey = not configured (no address). Checked
+  // when the sheet opens and after every connection attempt, not in the background.
+  document.head.insertAdjacentHTML('beforeend', `<style>
+    .macStat { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 400; color: var(--muted, #8a8f98); }
+    .macDot { width: 10px; height: 10px; border-radius: 50%; background: #8a8f98; display: inline-block; flex: none; }
+    .macStat[data-state=ok] .macDot { background: #3fbf74; }
+    .macStat[data-state=down] .macDot { background: #e5484d; }
+    .macStat[data-state=check] .macDot { background: #8a8f98; opacity: .5; }
+  </style>`);
+  let macState = 'check';
+  function showMacState() {
+    const st = !(slicer.url && slicer.token) ? 'none' : macState;
+    const text = { ok: 'Mac verbunden', down: 'Mac nicht erreichbar', none: 'Mac nicht konfiguriert', check: 'Mac wird geprüft …' }[st];
+    document.querySelectorAll('.macStat').forEach(el => {
+      el.dataset.state = st;
+      el.title = t(text);
+      el.querySelector('.macTxt').textContent = t(text);
+      el.querySelector('.macDot').setAttribute('aria-label', t(text));
+    });
+  }
+  const setMacState = s => { macState = s; showMacState(); };
 
   // ---------- state ----------
   const KEY = 'printbridge.slicer';
@@ -67,8 +90,10 @@ export function initPrint(ctx) {
       res = await fetch(slicer.url.replace(/\/+$/, '') + path,
         { ...options, headers: { 'X-Token': slicer.token, ...(options.headers || {}) } });
     } catch {
+      setMacState('down');
       throw new Error(t('Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?'));
     }
+    setMacState('ok');
     if (!res.ok) {
       let msg = `${res.status}`;
       try { msg = (await res.json()).detail || msg; } catch { /* not JSON */ }
@@ -94,6 +119,7 @@ export function initPrint(ctx) {
   });
 
   async function connect(quiet = false) {
+    if (macState !== 'ok') setMacState('check');
     try {
       info = await (await api('/api/info')).json();
       panel.refreshPrinters();
@@ -106,8 +132,9 @@ export function initPrint(ctx) {
 
   async function open() {
     showSetup(false);
+    showMacState();
     await panel.open();
-    if (!info && slicer.url && slicer.token) connect(true);
+    if (slicer.url && slicer.token) connect(true);       // every time the sheet opens: is the Mac there?
   }
 
   $('#slConnect').onclick = async () => {
@@ -120,6 +147,7 @@ export function initPrint(ctx) {
   $('#slCancel').onclick = () => open();
   $('#slSettings').onclick = () => showSetup(true);
 
+  showMacState();
   if (slicer.url && slicer.token) connect(true);   // fetch the Mac's printers quietly in the background
-  return { open, invalidate: () => panel.invalidate() };
+  return { open, invalidate: () => panel.invalidate(), newModel: () => panel.newModel() };
 }

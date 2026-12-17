@@ -17,7 +17,7 @@ Ingo will keine getrennten Codebasen. Deshalb gilt bei **jeder** Änderung am ST
 - `src/print.js` ruft `initLocalSlicer` aus `src/slice-local.js` auf; beide Dateien und
   `src/gcode-preview.js` kommen nur in den Print-Bridge-Build (`__PRINT__`).
 - Was `initPrint(ctx)` von `src/main.js` bekommt (Liste oben in `src/print.js`): `$`, `$$`, `toast`,
-  `fmt`, `escapeHtml`, `t`, `busy` (`show`/`set`/`hide`), `content()`, `exportSTL()` (binäres STL,
+  `fmt`, `escapeHtml`, `t`, `ask` (Dialog mit Knöpfen), `busy` (`show`/`set`/`hide`), `content()`, `exportSTL()` (binäres STL,
   sichtbare Teile, aktuelle Lage), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`.
   Wer daran etwas ändert, passt `print.js` und `slice-local.js` mit an.
 - Oberfläche: CSS-Variablen (`--bg`, `--panel`, `--line`, `--accent` …) und die Klassen `.chip`,

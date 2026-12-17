@@ -138,7 +138,7 @@ const CSS = `
 
 /**
  * The preview overlay (created on first use).
- * ctx: $, t, fmt. Returns { show(parsed, title) }.
+ * ctx: $, t, fmt. Returns { show(parsed, title, bed) } with bed = { x, y } in mm (or null).
  */
 export function initGcodePreview(ctx) {
   const { t, fmt } = ctx;
@@ -161,8 +161,14 @@ export function initGcodePreview(ctx) {
   const hidden = new Set();
   const view = { s: 1, tx: 0, ty: 0 };          // screen = (x*s + tx, -y*s + ty) in CSS pixels
 
+  // The printer's bed and its coordinate system at the origin (front left), as in Orca: X red,
+  // Y green, Z (pointing at the viewer) blue. The view starts on the whole bed, so the origin shows;
+  // a double tap switches between the bed and the part.
+  let bed = null, fitBed = true;
+  const AXIS = { X: '#e53935', Y: '#43a047', Z: '#1e88e5' };
+
   function fit() {
-    const { minX, minY, maxX, maxY } = data.box;
+    const { minX, minY, maxX, maxY } = bed && fitBed ? { minX: 0, minY: 0, maxX: bed.x, maxY: bed.y } : data.box;
     const w = canvas.clientWidth, h = canvas.clientHeight, pad = 24;
     view.s = Math.min((w - 2 * pad) / Math.max(maxX - minX, 1), (h - 2 * pad) / Math.max(maxY - minY, 1));
     view.tx = w / 2 - (minX + maxX) / 2 * view.s;
@@ -209,8 +215,34 @@ export function initGcodePreview(ctx) {
     const L = data.layers[layer];
     for (let gq = 0; gq < GROUPS.length; gq++) if (!hidden.has(gq)) strokeLayer(L, GROUPS[gq][1], width, 1, gq);
     g2d.globalAlpha = 1;
+    drawBed();
     document.getElementById('gcLayer').textContent =
       t('Schicht {n} / {m} · Z {z} mm', { n: layer + 1, m: data.layers.length, z: fmt(L.z, 2) });
+  }
+
+  function drawBed() {
+    if (!bed) return;
+    const ox = view.tx, oy = view.ty;                           // screen position of the origin
+    g2d.save();
+    g2d.strokeStyle = '#8a8f98'; g2d.globalAlpha = 0.5; g2d.lineWidth = 1; g2d.setLineDash([4, 4]);
+    g2d.strokeRect(ox, oy - bed.y * view.s, bed.x * view.s, bed.y * view.s);
+    g2d.restore();
+    const len = Math.max(28, Math.round(Math.min(bed.x, bed.y) * 0.14 / 5) * 5 * view.s);   // about 14 % of the bed, at least 28 px
+    g2d.save();
+    g2d.lineWidth = 2.5; g2d.lineCap = 'round';
+    g2d.font = 'bold 13px system-ui, sans-serif'; g2d.textAlign = 'center'; g2d.textBaseline = 'middle';
+    for (const [name, dx, dy] of [['X', 1, 0], ['Y', 0, -1]]) {
+      g2d.strokeStyle = g2d.fillStyle = AXIS[name];
+      g2d.beginPath(); g2d.moveTo(ox, oy); g2d.lineTo(ox + dx * len, oy + dy * len); g2d.stroke();
+      g2d.fillText(name, ox + dx * (len + 11), oy + dy * (len + 11));
+    }
+    // Z points out of the screen: a circle with a dot, diagonally next to the origin
+    const zx = ox - 14, zy = oy + 14;
+    g2d.strokeStyle = g2d.fillStyle = AXIS.Z;
+    g2d.beginPath(); g2d.arc(zx, zy, 6, 0, 2 * Math.PI); g2d.stroke();
+    g2d.beginPath(); g2d.arc(zx, zy, 2, 0, 2 * Math.PI); g2d.fill();
+    g2d.fillText('Z', zx - 13, zy + 4);
+    g2d.restore();
   }
 
   function setLayer(i) {
@@ -257,7 +289,7 @@ export function initGcodePreview(ctx) {
     ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (ptrs.size === 1) {
       const now = Date.now();
-      if (now - lastTap < 300) { fit(); draw(); }
+      if (now - lastTap < 300) { fitBed = !fitBed; fit(); draw(); }
       lastTap = now;
     }
     pinch = null;
@@ -289,8 +321,10 @@ export function initGcodePreview(ctx) {
 
   return {
     /** parsed = parseGcode(...); starts at the first layer */
-    show(parsed, title) {
+    show(parsed, title, bedSize = null) {
       data = parsed;
+      bed = bedSize && bedSize.x && bedSize.y ? { x: bedSize.x, y: bedSize.y } : null;
+      fitBed = true;
       document.getElementById('gcTitle').textContent = title;
       root.classList.add('show');
       if (!data.layers.length) return;

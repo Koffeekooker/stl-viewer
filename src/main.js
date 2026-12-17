@@ -133,8 +133,9 @@ const COL_ERR = [null, new THREE.Color(1, 0.12, 0.12), new THREE.Color(1, 0.2, 0
 //  Persistent settings (localStorage). Wrapped in try/catch because
 //  storage can be unavailable in some browser modes.
 // ---------------------------------------------------------------------
+const DEFAULT_COLOR = '#ff8a1f';      // orange
 const settings = Object.assign({
-  color: '#ff8a1f', printer: 'coreone', material: 'petg', dia: '1.75',
+  color: DEFAULT_COLOR, printer: 'coreone', material: 'petg', dia: '1.75',
   bed: true, edges: false, ortho: false, wire: false,
   overOn: false, overAngle: 45, thinLimit: 0.72, rotStep: 90,
 }, loadSettings());
@@ -305,7 +306,7 @@ let volumeBox = null; // wireframe of the build volume, turns red if model is to
 
 function buildBed() {
   // Dispose old geometry so we do not leak GPU memory
-  bedGroup.children.forEach(o => { o.geometry?.dispose(); o.material?.dispose(); });
+  bedGroup.children.forEach(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
   bedGroup.clear();
   const { x: W, y: D, z: H } = printer;
 
@@ -344,8 +345,38 @@ function buildBed() {
   );
   volumeBox.position.set(W / 2, D / 2, H / 2);
   bedGroup.add(volumeBox);
+  addAxes(W, D);
 
   bedGroup.visible = settings.bed;
+}
+
+/** The printer's coordinate system at the origin of the bed (front left), as in Orca:
+ *  X red to the right, Y green to the back, Z blue up; short axes with a letter at the tip.
+ *  Its size follows the bed (about 14 % of the shorter side). */
+function addAxes(W, D) {
+  const L = Math.max(15, Math.round(Math.min(W, D) * 0.14 / 5) * 5), r = Math.max(0.7, L / 40);
+  const axes = [['X', 0xe53935, [0, 0, -Math.PI / 2], [L / 2, 0, 0], [L + L * 0.22, 0, 0]],
+                ['Y', 0x43a047, [0, 0, 0], [0, L / 2, 0], [0, L + L * 0.22, 0]],
+                ['Z', 0x1e88e5, [Math.PI / 2, 0, 0], [0, 0, L / 2], [0, 0, L + L * 0.22]]];
+  for (const [name, color, rot, mid, tip] of axes) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L, 8), new THREE.MeshBasicMaterial({ color }));
+    bar.rotation.set(...rot);
+    bar.position.set(...mid);
+    bar.userData.axis = name;
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    g.font = 'bold 46px system-ui, sans-serif';
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = '#' + color.toString(16).padStart(6, '0');
+    g.fillText(name, 32, 34);
+    const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false }));
+    label.scale.setScalar(L * 0.4);
+    label.position.set(...tip);
+    label.renderOrder = 5;
+    label.userData.axis = name;
+    bedGroup.add(bar, label);
+  }
 }
 
 // =====================================================================
@@ -403,6 +434,7 @@ function disposeModel() {
   }
   scene.remove(content);
   content = null; parts = [];
+  clearGhost();
   clearMeasure();
 }
 
@@ -1015,6 +1047,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     placeModel();
     setView('iso');
     closeSheets();
+    printApi?.newModel();                 // the slicer settings go back to the profile values
     const bad = parts.some(p => hasMeshErrors(p.stats));
     setErrors(bad);
     updateMeshInfo();
@@ -1409,7 +1442,7 @@ function updateInfo() {
 // =====================================================================
 if (__PRINT__) {
   printApi = initPrint({
-    $, $$, toast, fmt, escapeHtml, closeSheets, t, busy,
+    $, $$, toast, fmt, escapeHtml, closeSheets, t, busy, ask,
     content: () => content,
     visibleParts,
     exportSTL: exportVisibleSTL,
@@ -1529,14 +1562,41 @@ $('#bannerClose').onclick = () => { bannerHidden = true; updateMeshBanner(); };
 // ---------------------------------------------------------------------
 const undoStack = [];
 function pushUndo() {
+  setGhost();
   undoStack.push(content.quaternion.clone());
   if (undoStack.length > 30) undoStack.shift();
   $('#btnUndo').disabled = false;
+}
+
+// The state before the last rotation / alignment, as a grey see-through copy behind the model, so
+// the change is easy to see on a small screen. It stays until the next change (Lastenheft 1.2).
+const ghostMat = new THREE.MeshBasicMaterial({ color: 0x9aa3ad, transparent: true, opacity: 0.3, depthWrite: false });
+let ghost = null;
+function clearGhost() {
+  if (ghost) scene.remove(ghost);
+  ghost = null;
+}
+function setGhost() {
+  clearGhost();
+  if (!content) return;
+  content.updateMatrixWorld(true);
+  ghost = new THREE.Group();
+  for (const p of visibleParts()) {
+    const m = new THREE.Mesh(p.geom, ghostMat);    // same geometry, no copy
+    m.matrixAutoUpdate = false;
+    m.matrix.copy(p.front.matrixWorld);
+    m.matrixWorldNeedsUpdate = true;
+    m.raycast = () => {};
+    m.renderOrder = 2;
+    ghost.add(m);
+  }
+  scene.add(ghost);
 }
 $('#btnUndo').onclick = () => {
   const q = undoStack.pop();
   $('#btnUndo').disabled = !undoStack.length;
   if (!q || !content) return;
+  setGhost();
   content.quaternion.copy(q);
   placeModel(); setView('iso'); saveOrientation();
 };
@@ -1713,11 +1773,15 @@ $('#tglBed').onclick = () => {
   requestRender();
 };
 $('#tglOrtho').onclick = () => setOrtho(!settings.ortho);
-$('#colorPick').oninput = e => {
-  settings.color = e.target.value; saveSettings();
+function setModelColor(c) {
+  settings.color = c; saveSettings();
+  $('#colorPick').value = c;
+  $('#colorOrange').classList.toggle('on', c.toLowerCase() === DEFAULT_COLOR);
   assignPartColors();
   renderPartsList();
-};
+}
+$('#colorPick').oninput = e => setModelColor(e.target.value);
+$('#colorOrange').onclick = () => setModelColor(DEFAULT_COLOR);    // the default colour, in one tap
 $('#partsAll').onclick = () => { parts.forEach(p => setPartVisible(p, true, false)); afterVisibilityChange(); };
 const AXES = { x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 1, 0), z: new THREE.Vector3(0, 0, 1) };
 // Rotation step: 22.5°, 45°, 90° or a free angle (remembered); X/Y/Z −/+ rotate by it
@@ -1879,6 +1943,7 @@ $('#tglOrtho').classList.toggle('on', settings.ortho);
 $('#tglWire').classList.toggle('on', settings.wire);
 $('#tglOver').classList.toggle('on', settings.overOn);
 $('#colorPick').value = settings.color;
+$('#colorOrange').classList.toggle('on', settings.color.toLowerCase() === DEFAULT_COLOR);
 showOverAngle();
 showThin();
 
@@ -1993,4 +2058,4 @@ async function showAppVersion() {
 showAppVersion();
 
 // Expose a few things for debugging in the browser console
-window.__stlviewer = { THREE, scene, loadFile, setView, setCut, get parts() { return parts; } };
+window.__stlviewer = { THREE, scene, loadFile, setView, setCut, get parts() { return parts; }, get ghost() { return ghost; }, exportSTL: exportVisibleSTL };

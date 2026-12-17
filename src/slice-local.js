@@ -63,6 +63,17 @@ const en = () => ({
   'Betttemperatur aus dem Filamentprofil.': 'Bed temperature from the filament profile.',
   'Betttemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Bed temperature set by hand – filament profile: {f} / {o} °C.',
   'Bett (1. Schicht / danach)': 'Bed (1st layer / then)',
+  'Mac verbunden': 'Mac connected', 'Mac nicht erreichbar': 'Mac not reachable',
+  'Mac nicht konfiguriert': 'Mac not configured', 'Mac wird geprüft …': 'Checking the Mac …',
+  'Düse': 'Nozzle', 'Düse (1. Schicht / danach)': 'Nozzle (1st layer / then)',
+  'Düsentemperatur aus dem Filamentprofil.': 'Nozzle temperature from the filament profile.',
+  'Düsentemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Nozzle temperature set by hand – filament profile: {f} / {o} °C.',
+  'Profil laden': 'Load profile',
+  'Alle geänderten Werte gelten nur für dieses Modell.': 'Changed values apply to this model only.',
+  'Einstellungen verwerfen?': 'Discard settings?',
+  'Du hast Einstellungen geändert. Beim Wechsel gelten wieder die Werte des neuen Profils.':
+    'You changed settings. After the switch the values of the new profile apply again.',
+  'Verwerfen und wechseln': 'Discard and switch',
   'Wände': 'Walls', 'Infill': 'Infill', 'Muster': 'Pattern', 'Brim': 'Brim', 'Abstand': 'Gap', 'Stützen': 'Supports',
   'Aus': 'Off', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
   'Slicen starten': 'Start slicing',
@@ -98,11 +109,20 @@ const en = () => ({
  * Returns { open, invalidate, refreshPrinters }.
  */
 export function initLocalSlicer(ctx, mac) {
-  const { $, $$, toast, fmt, escapeHtml, t, busy } = ctx;
+  const { $, $$, toast, fmt, escapeHtml, t, busy, ask } = ctx;
   addTranslations('en', en());
   // infill pictures in the pattern chips (print build only, so not in index.html)
   document.head.insertAdjacentHTML('beforeend',
-    '<style>.lsPatIc svg{width:22px;height:22px;vertical-align:-6px;margin-right:5px}</style>');
+    `<style>.lsPatIc svg{width:16px;height:16px;vertical-align:-3px;margin-right:3px}
+    /* Rows of choices stay on one line, also on a narrow phone (Lastenheft 1.2): the chips share the width */
+    #printLocal .row.one{flex-wrap:nowrap;gap:6px}
+    #printLocal .row.one .lbl{min-width:0;flex:none}
+    #printLocal .row.one>.lbl:first-child{min-width:46px}
+    #printLocal .row.one .chip{flex:1 1 auto;min-width:0;padding:9px 5px;font-size:12.5px;white-space:nowrap;text-align:center}
+    #printLocal .row.one select{min-width:0;flex:1 1 0}
+    #printLocal .row.one input.txt{min-width:0;flex:1 1 0;width:auto!important}
+    #printLocal .row.one .chip:has(.lsPatIc){padding:9px 3px;font-size:12px}
+    #printLocal .row.one .lsPatIc svg{margin-right:1px}</style>`);
   const root = $('#printLocal');
   let S = null;              // slicer-settings.js (printers, profiles, defaults)
   let client = null;         // minislicer-client.js
@@ -112,8 +132,34 @@ export function initLocalSlicer(ctx, mac) {
   const st = load();         // { settings, sel, mac: { id: { process, filament } }, printer }
   st.mac ||= {};
 
-  function load() { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(st)); } catch { /* ignore */ } }
+  // Only the choice of printer, profile and filament is kept (Lastenheft 1.2). Changed values
+  // (walls, infill, brim, supports, temperatures, shells) live only as long as the loaded model:
+  // a new model or a restart of the app gives the profile values again.
+  const KEPT = ['printer', 'process', 'filament'];
+  function load() {
+    try {
+      const v = JSON.parse(localStorage.getItem(KEY) || '{}');
+      v.settings = Object.fromEntries(KEPT.filter(k => v.settings?.[k] !== undefined).map(k => [k, v.settings[k]]));
+      return v;
+    } catch { return {}; }
+  }
+  function save() {
+    try {
+      const keep = { sel: st.sel, mac: st.mac, printer: st.printer, settings: Object.fromEntries(KEPT.map(k => [k, st.settings?.[k]])) };
+      localStorage.setItem(KEY, JSON.stringify(keep));
+    } catch { /* ignore */ }
+  }
+  /** the values that "Profil laden" resets: everything but the choice of printer, profile and filament */
+  const valueKeys = () => Object.keys(S.DEFAULTS).filter(k => !KEPT.includes(k));
+  const dirty = () => !!S && valueKeys().some(k => st.settings[k] !== S.DEFAULTS[k]);
+  const resetValues = () => { for (const k of valueKeys()) st.settings[k] = S.DEFAULTS[k]; };
+  /** true if it is fine to go on: nothing changed, or the user agrees to drop the changed values */
+  async function confirmDiscard() {
+    if (!dirty()) return true;
+    return (await ask(t('Einstellungen verwerfen?'),
+      t('Du hast Einstellungen geändert. Beim Wechsel gelten wieder die Werte des neuen Profils.'),
+      [{ id: 'ok', label: t('Verwerfen und wechseln'), main: true }, { id: 'no', label: t('Abbrechen') }])) === 'ok';
+  }
 
   // ---------- panel ----------
   const options = (vals, cur, show = v => v) =>
@@ -150,9 +196,9 @@ export function initLocalSlicer(ctx, mac) {
     return { process: m.processes.includes(mem.process) ? mem.process : m.default_process,
              filament: m.filaments.includes(mem.filament) ? mem.filament : m.default_filament };
   }
-  /** the phone settings for slicing; bed temperatures only where the slicer knows the profile */
+  /** the phone settings for slicing; temperatures only where the slicer knows the profile */
   const sliceSettings = () => ({ ...st.settings, overAngle: ctx.overAngle(),
-    ...(isLocal() ? {} : { bedFirst: null, bedOther: null }) });
+    ...(isLocal() ? {} : { bedFirst: null, bedOther: null, nozzleFirst: null, nozzleOther: null }) });
 
   function build() {
     st.settings = S.normalize(st.settings);
@@ -170,24 +216,30 @@ export function initLocalSlicer(ctx, mac) {
         `<option value="${escapeHtml(k)}" ${k === sel() ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select></div>
       <div class="row"><span class="lbl">Profil</span><select id="lsProc" style="flex:1">${options(procs, pr.process, S.processLabel)}</select></div>
       <div class="row"><span class="lbl">Filament</span><select id="lsFil" style="flex:1">${options(fils, local ? s.filament : pr.filament)}</select></div>
+      <div class="row"><button class="chip" id="lsLoad">Profil laden</button><span class="hint" id="lsLoadHint" style="margin:0">Alle geänderten Werte gelten nur für dieses Modell.</span></div>
       <div id="lsBedBox" style="display:${local ? '' : 'none'}">
-      <div class="row"><span class="lbl">Bett</span>
+      <div class="row one"><span class="lbl">Bett</span>
         <span class="lbl" style="min-width:0">1. Schicht</span><input class="txt" id="lsBedF" inputmode="numeric" autocomplete="off" style="width:58px">
         <span class="lbl" style="min-width:0">danach</span><input class="txt" id="lsBedO" inputmode="numeric" autocomplete="off" style="width:58px">
-        <span>°C</span><button class="chip" id="lsBedReset" style="display:none">Profil</button></div>
-      <p class="hint" id="lsBedHint"></p></div>
-      <div class="row"><span class="lbl">Wände</span><select id="lsWalls">${options(WALLS, s.walls)}</select>
+        <span>°C</span></div>
+      <p class="hint" id="lsBedHint"></p>
+      <div class="row one"><span class="lbl">Düse</span>
+        <span class="lbl" style="min-width:0">1. Schicht</span><input class="txt" id="lsNozF" inputmode="numeric" autocomplete="off" style="width:58px">
+        <span class="lbl" style="min-width:0">danach</span><input class="txt" id="lsNozO" inputmode="numeric" autocomplete="off" style="width:58px">
+        <span>°C</span></div>
+      <p class="hint" id="lsNozHint"></p></div>
+      <div class="row one"><span class="lbl">Wände</span><select id="lsWalls">${options(WALLS, s.walls)}</select>
         <span class="lbl" style="min-width:0">Infill</span><select id="lsInfill">${options(INFILL, s.infill, v => `${v} %`)}</select></div>
-      <div class="row"><span class="lbl">Muster</span>
+      <div class="row one"><span class="lbl">Muster</span>
         ${chips('lspat', S.INFILL_PATTERNS, v => `<span class="lsPatIc" aria-hidden="true">${INFILL_ICONS[v] || ''}</span>${escapeHtml(PATTERN_TEXT[v] || v)}`)}</div>
-      <div class="row"><span class="lbl">Deck</span>${shellSel('lsTop', s.top)}
+      <div class="row one"><span class="lbl">Deck</span>${shellSel('lsTop', s.top)}
         <span class="lbl" style="min-width:0">Boden</span>${shellSel('lsBottom', s.bottom)}</div>
       <p class="hint" id="lsShellHint"></p>
-      <div class="row"><span class="lbl">Brim</span>
+      <div class="row one"><span class="lbl">Brim</span>
         ${chips('lsbrim', S.BRIM_WIDTHS, v => v ? `${v} mm` : escapeHtml(t('Aus')))}</div>
-      <div class="row" id="lsGapRow"><span class="lbl">Abstand</span>
+      <div class="row one" id="lsGapRow"><span class="lbl">Abstand</span>
         ${chips('lsgap', S.BRIM_GAPS, v => `${fmt(v, 1)} mm`)}</div>
-      <div class="row"><span class="lbl">Stützen</span>
+      <div class="row one"><span class="lbl">Stützen</span>
         <button class="chip" data-lssup="off">Aus</button><button class="chip" data-lssup="bed">Vom Bett</button>
         <button class="chip" data-lssup="everywhere">Überall</button></div>
       <p class="hint" id="lsSupHint"></p>
@@ -207,26 +259,31 @@ export function initLocalSlicer(ctx, mac) {
       <p class="hint">Gesliced wird das Modell so, wie es hier liegt, in der Mitte des Druckbetts – hier und am Mac mit denselben Einstellungen. Schichthöhen kommen aus dem Profil.</p>`;
 
     const bindSel = (sel, key, conv = Number) => ($(sel).onchange = () => { st.settings[key] = conv($(sel).value); changed(); });
-    $('#lsPrn').onchange = () => {
+    $('#lsPrn').onchange = async () => {
       const k = $('#lsPrn').value;
+      if (k === sel()) return;
+      if (!(await confirmDiscard())) { $('#lsPrn').value = sel(); return; }
       st.sel = k;
       if (!k.startsWith('mac:')) {
         st.settings.printer = k;
         st.settings.process = '';           // the new printer's default profile
-        st.settings.bedFirst = st.settings.bedOther = null;
       }
+      resetValues();
       save(); build(); invalidate(); refreshPrinters(); ctx.setPrinterBed(bedOf());
     };
-    const remember = () => {
-      if (isLocal()) {
-        st.settings.process = $('#lsProc').value;
-        if ($('#lsFil').value !== st.settings.filament)      // another material: its own bed temperature again
-          Object.assign(st.settings, { filament: $('#lsFil').value, bedFirst: null, bedOther: null });
-        loadBed(); loadShells();
-      } else st.mac[macOnlyPrinter().id] = { process: $('#lsProc').value, filament: $('#lsFil').value };
-      changed();
+    // another profile or filament: the values of the new profile apply (asks first if some were changed)
+    const remember = async () => {
+      const pr = presets(), oldFil = local ? st.settings.filament : pr.filament;
+      const proc = $('#lsProc').value, fil = $('#lsFil').value;
+      if (proc === pr.process && fil === oldFil) return;
+      if (!(await confirmDiscard())) { $('#lsProc').value = pr.process; $('#lsFil').value = oldFil; return; }
+      if (isLocal()) Object.assign(st.settings, { process: proc, filament: fil });
+      else st.mac[macOnlyPrinter().id] = { process: proc, filament: fil };
+      resetValues();
+      save(); build(); invalidate();
     };
     $('#lsProc').onchange = $('#lsFil').onchange = remember;
+    $('#lsLoad').onclick = () => { resetValues(); save(); build(); invalidate(); toast(t('Profil laden') + ' ✓'); };
     for (const [sel, key] of [['#lsBedF', 'bedFirst'], ['#lsBedO', 'bedOther']])
       $(sel).onchange = () => {
         const v = parseInt($(sel).value, 10), p = profBed?.[key === 'bedFirst' ? 'first' : 'other'];
@@ -234,7 +291,13 @@ export function initLocalSlicer(ctx, mac) {
         st.settings[key] = Number.isInteger(v) && v >= lo && v <= hi && v !== p ? v : null;
         changed(); showBed();
       };
-    $('#lsBedReset').onclick = () => { st.settings.bedFirst = st.settings.bedOther = null; changed(); showBed(); };
+    for (const [sel, key] of [['#lsNozF', 'nozzleFirst'], ['#lsNozO', 'nozzleOther']])
+      $(sel).onchange = () => {
+        const v = parseInt($(sel).value, 10), p = profNozzle?.[key === 'nozzleFirst' ? 'first' : 'other'];
+        const [lo, hi] = S.NOZZLE_RANGE;
+        st.settings[key] = Number.isInteger(v) && v >= lo && v <= hi && v !== p ? v : null;
+        changed(); showNozzle();
+      };
     for (const [sel, key] of [['#lsTop', 'top'], ['#lsBottom', 'bottom']])
       $(sel).onchange = () => { st.settings[key] = $(sel).value === '' ? null : Number($(sel).value); changed(); showShells(); };
     bindSel('#lsWalls', 'walls');
@@ -252,6 +315,7 @@ export function initLocalSlicer(ctx, mac) {
     $('#lsPrinter').onchange = () => { st.printer = $('#lsPrinter').value; save(); };
     marks();
     loadBed();
+    loadNozzle();
     loadShells();
   }
 
@@ -296,14 +360,37 @@ export function initLocalSlicer(ctx, mac) {
     $('#lsBedO').value = s.bedOther ?? p.other ?? '';
     $('#lsBedF').classList.toggle('on', s.bedFirst !== null);
     $('#lsBedO').classList.toggle('on', s.bedOther !== null);
-    $('#lsBedReset').style.display = own ? '' : 'none';
     $('#lsBedHint').textContent = !profBed ? '' : own
       ? t('Betttemperatur von Hand – im Filamentprofil: {f} / {o} °C.', { f: p.first, o: p.other })
       : t('Betttemperatur aus dem Filamentprofil.');
   }
 
+  // ---------- nozzle temperature: same as the bed ----------
+  let profNozzle = null;
+  async function loadNozzle() {
+    if (!isLocal()) { profNozzle = null; return; }
+    const want = `${st.settings.printer}|${st.settings.filament}`;
+    try {
+      const n = await S.profileNozzle(st.settings);
+      if (want === `${st.settings.printer}|${st.settings.filament}`) { profNozzle = n; showNozzle(); }
+    } catch { profNozzle = null; showNozzle(); }
+  }
+  function showNozzle() {
+    if (!$('#lsNozF')) return;
+    const s = st.settings, p = profNozzle || {};
+    const own = s.nozzleFirst !== null || s.nozzleOther !== null;
+    $('#lsNozF').value = s.nozzleFirst ?? p.first ?? '';
+    $('#lsNozO').value = s.nozzleOther ?? p.other ?? '';
+    $('#lsNozF').classList.toggle('on', s.nozzleFirst !== null);
+    $('#lsNozO').classList.toggle('on', s.nozzleOther !== null);
+    $('#lsNozHint').textContent = !profNozzle ? '' : own
+      ? t('Düsentemperatur von Hand – im Filamentprofil: {f} / {o} °C.', { f: p.first, o: p.other })
+      : t('Düsentemperatur aus dem Filamentprofil.');
+  }
+
   function marks() {
     const s = st.settings;
+    $('#lsLoad').classList.toggle('on', dirty());
     const mark = (attr, v) => $$(`[data-${attr}]`).forEach(b => b.classList.toggle('on', b.dataset[attr] === String(v)));
     mark('lspat', s.pattern); mark('lsbrim', s.brimWidth); mark('lsgap', s.brimGap); mark('lssup', s.supports);
     $('#lsGapRow').style.display = s.brimWidth > 0 ? '' : 'none';
@@ -479,7 +566,10 @@ export function initLocalSlicer(ctx, mac) {
       showResult();
     } catch (e) {
       if (e.canceled || canceled) toast(t('Slicen abgebrochen'));
-      else toast(t('Slicen fehlgeschlagen: {e}', { e: e.message.split('\n')[0].replace(/^error: /, '') }));
+      else {
+        console.warn('slicing failed:', e.message, (e.log || []).slice(-12), JSON.stringify(sliceSettings()));
+        toast(t('Slicen fehlgeschlagen: {e}', { e: e.message.split('\n')[0].replace(/^error: /, '') }));
+      }
     } finally {
       running = false;
       cancelBtn.style.display = 'none';
@@ -552,6 +642,7 @@ export function initLocalSlicer(ctx, mac) {
       [t('Druckzeit'), fmtTime(result.timeS)],
       [t('Filament'), stats.filamentG != null ? `${fmt(stats.filamentG, 1)} g · ${fmt((stats.filamentMm ?? 0) / 1000, 2)} m` : '–'],
       [t('Schichten'), stats.layers ?? '–'],
+      [t('Düse (1. Schicht / danach)'), stats.nozzleFirst != null ? `${stats.nozzleFirst} / ${stats.nozzleOther} °C` : '–'],
       [t('Bett (1. Schicht / danach)'), stats.bedFirst != null ? `${stats.bedFirst} / ${stats.bedOther} °C` : '–'],
       [t('Rechenzeit'), `${fmt(result.seconds, 1)} s · ${t(result.where === 'mac' ? 'Mac' : 'Handy')}`],
     ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
@@ -571,7 +662,7 @@ export function initLocalSlicer(ctx, mac) {
       try { result.parsed = parseGcode(result.gcode); } finally { busy.hide(); }
     }
     preview ||= initGcodePreview(ctx);
-    preview.show(result.parsed, fileName());
+    preview.show(result.parsed, fileName(), bedOf());
   }
 
   // Printer-friendly file name, like the Mac service: name_0_20mm_STRUCTURAL.gcode
@@ -640,5 +731,14 @@ export function initLocalSlicer(ctx, mac) {
     send(true);
   }
 
-  return { open, invalidate, refreshPrinters };
+  /** A new model was loaded: the values of the profile again, silently (Lastenheft 1.2). */
+  function newModel() {
+    if (!S) return;
+    resetValues();
+    save();
+    if ($('#lsSlice')) build();
+    invalidate();
+  }
+
+  return { open, invalidate, refreshPrinters, newModel };
 }
