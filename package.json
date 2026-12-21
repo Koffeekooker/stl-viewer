@@ -1,0 +1,19 @@
+{
+  "name": "stl-viewer",
+  "version": "1.0.0",
+  "description": "Offline STL/3MF/OBJ viewer PWA",
+  "scripts": {
+    "build": "./build.sh"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "occt-import-js": "^0.0.23",
+    "three": "^0.187.0",
+    "three-mesh-bvh": "^0.10.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
