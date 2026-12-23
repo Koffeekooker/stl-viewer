@@ -12,7 +12,9 @@
 //  Adding a language: add I18N.xx = { … } and an <option> in #langSel.
 // =====================================================================
 
-const LANG_KEY = 'stlviewer.lang';
+import { storeKey } from './storage.js';
+
+const LANG_KEY = storeKey('lang');
 
 export const I18N = {
   en: {

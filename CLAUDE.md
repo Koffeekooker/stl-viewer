@@ -27,6 +27,8 @@ The owner does not want separate code bases. Therefore, for **every** change to 
   publishing; old caches may only be deleted via `k.startsWith(PREFIX + '-')`,
   otherwise the slicer's offline storage (`printbridge.slicer-…`) disappears. The Print Bridge loads its
   `sw-slicer.js` before `sw.js`; it uses the global constant `VERSION`.
+- Storage: all apps on koffeekooker.github.io share one browser storage. Every name comes from
+  `src/storage.js` (`storeKey()`, `DB_NAME`): `stlviewer…` here, `printbridge…` in the Print Bridge.
 - Start screen of the Print Bridge: `build.sh print` sets `__VERSION__` to `vNN · @BUILD@`;
   `publish-print-bridge.sh` replaces `@BUILD@` with the same identifier as in `sw.js` (e.g. `v14 · b0b3b2f4`).
 - `src/i18n.js`: `addTranslations()` must stay (texts of the slicer).

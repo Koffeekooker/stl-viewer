@@ -25,6 +25,7 @@
  * Returns { open, invalidate }.
  */
 import { ICONS } from './icons.js';
+import { storeKey } from './storage.js';
 import { initLocalSlicer } from './slice-local.js';
 
 export function initPrint(ctx) {
@@ -76,7 +77,7 @@ export function initPrint(ctx) {
   const setMacState = s => { macState = s; showMacState(); };
 
   // ---------- state ----------
-  const KEY = 'printbridge.slicer';
+  const KEY = storeKey('slicer');
   const slicer = Object.assign({ url: '', token: '' }, load());
   let info = null;           // /api/info
 

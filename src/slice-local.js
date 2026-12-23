@@ -21,12 +21,13 @@
 // =====================================================================
 import { BufferAttribute, BufferGeometry, DoubleSide, DirectionalLight, HemisphereLight, MathUtils, Mesh, MeshStandardMaterial, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three';
 import { addTranslations } from './i18n.js';
+import { storeKey } from './storage.js';
 import { memoryWarning, triangleCount } from './mem-warning.js';
 import { initGcodePreview, parseGcode } from './gcode-preview.js';
 import { INFILL_ICONS } from './slicer-icons.js';
 
 const base = () => new URL('vendor/slicer/', document.baseURI).href;
-const KEY = 'printbridge.minislicer';
+const KEY = storeKey('minislicer');
 
 // Value lists for the selects (Lastenheft); printers, profiles, patterns and brim values
 // come from slicer-settings.js of the slicer

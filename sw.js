@@ -7,7 +7,7 @@
 //  its own PREFIX. (publish-print-bridge.sh sets PREFIX and VERSION.)
 // =====================================================================
 const PREFIX = 'stlviewer';
-const VERSION = PREFIX + '-v20';          // bump whenever app files change
+const VERSION = PREFIX + '-v21';          // bump whenever app files change
 const SHARED = PREFIX + '-shared';       // inbox for files shared from other apps
 const APP_FILES = ['./', './index.html', './app.js', './repair-worker.js', './manifest.webmanifest',
                    './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
@@ -18,13 +18,20 @@ self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(APP_FILES)).then(() => self.skipWaiting()));
 });
 
-// Delete only OUR old versions – never the other app's caches
+// Delete only OUR old versions – never the other app's caches. A second copy of this app in
+// another folder (…/stl-viewer-test/) uses the same cache names: only files of our folder go.
+async function dropOwn(name) {
+  const c = await caches.open(name), all = await c.keys();
+  const own = all.filter(r => r.url.startsWith(self.registration.scope));
+  await Promise.all(own.map(r => c.delete(r)));
+  if (own.length === all.length) await caches.delete(name);
+}
 self.addEventListener('activate', e => {
   e.waitUntil(
     caches.keys()
       .then(keys => Promise.all(keys
         .filter(k => k.startsWith(PREFIX + '-') && k !== VERSION && k !== SHARED)
-        .map(k => caches.delete(k))))
+        .map(dropOwn)))
       .then(() => self.clients.claim())
   );
 });

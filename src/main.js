@@ -20,6 +20,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
 import { initPrint } from './print.js';     // only kept in the Print Bridge build
+import { APP_ID, DB_NAME, storeKey, takeOverRecent } from './storage.js';
 import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
 import { repairMesh } from './repair.js';
 import { ICONS } from './icons.js';
@@ -27,7 +28,7 @@ import { ICONS } from './icons.js';
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
 // With false, esbuild drops the printing code completely.
 const APP_NAME = __PRINT__ ? 'Print Bridge' : 'STL Viewer';
-const CACHE_PREFIX = __PRINT__ ? 'printbridge' : 'stlviewer';
+const CACHE_PREFIX = APP_ID;
 const SHARE_CACHE = CACHE_PREFIX + '-shared';
 let printApi = null;                         // set in the Print Bridge build
 const modelChanged = () => printApi?.invalidate();   // slice results get stale
@@ -141,11 +142,11 @@ const settings = Object.assign({
 }, loadSettings());
 
 function loadSettings() {
-  try { return JSON.parse(localStorage.getItem('stlviewer.settings') || '{}'); }
+  try { return JSON.parse(localStorage.getItem(storeKey('settings')) || '{}'); }
   catch { return {}; }
 }
 function saveSettings() {
-  try { localStorage.setItem('stlviewer.settings', JSON.stringify(settings)); } catch { /* ignore */ }
+  try { localStorage.setItem(storeKey('settings'), JSON.stringify(settings)); } catch { /* ignore */ }
 }
 
 // Small DOM helpers
@@ -1093,9 +1094,9 @@ const MAX_RECENT = 20;
 let dbPromise = null;
 function db() {
   dbPromise ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open('stlviewer', 1);
+    const req = indexedDB.open(DB_NAME, 1);
     req.onupgradeneeded = () => req.result.createObjectStore('files', { keyPath: 'id', autoIncrement: true });
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => takeOverRecent(req.result).then(() => resolve(req.result));
     req.onerror = () => reject(req.error);
   });
   return dbPromise;

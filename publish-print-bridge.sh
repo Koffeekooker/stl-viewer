@@ -56,6 +56,10 @@ if [ -d "$T/vendor/slicer" ]; then
   done
 fi
 
+# storage: the Print Bridge must not write under the names of the STL Viewer (src/storage.js)
+grep -q "function dropOwn" "$B/sw.js" || fail "sw.js: dropOwn() is missing (sw-slicer.js needs it)"
+grep -qE "stlviewer\.(settings|lang)" "$B/app.js" src/main.js src/i18n.js && fail "a storage name of the STL Viewer is written by hand - use storeKey() from src/storage.js"
+
 # ---------- all good: copy into print-bridge ----------
 cp "$B/app.js" "$B/sw.js" "$B/manifest.webmanifest" "$T/"
 cp index.html repair-worker.js "$T/"
