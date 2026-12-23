@@ -42,3 +42,10 @@ npm install
 ./publish-print-bridge.sh ../print-bridge   # Print Bridge -> neighbouring repository
 ```
 After changes in `sw.js`, bump the version number (`-v4` …); the script sets the Print Bridge version itself.
+
+## License
+
+**GNU Affero General Public License 3.0**, see [`LICENSE`](LICENSE) – the same as the
+[Print Bridge](https://github.com/Koffeekooker/print-bridge), which is built from this source.
+Included libraries keep their own licenses: three.js and three-mesh-bvh (MIT),
+OpenCascade / occt-import-js (LGPL-2.1, texts in `vendor/occt/`).
