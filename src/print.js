@@ -29,6 +29,7 @@
  */
 import { ICONS } from './icons.js';
 import { storeKey } from './storage.js';
+import { LANG } from './i18n.js';
 import { initLocalSlicer } from './slice-local.js';
 
 export function initPrint(ctx) {
@@ -160,7 +161,7 @@ export function initPrint(ctx) {
   $('#slSettings').onclick = () => showSetup(true);
 
   // ⓘ: how to set up the server. A phone has no hover, so this is a dialog instead of a tooltip.
-  const HELP_URL = 'https://github.com/Koffeekooker/print-bridge/blob/main/server/README.md';
+  const HELP_URL = `https://github.com/Koffeekooker/print-bridge/blob/main/server/README${LANG === 'de' ? '.de' : ''}.md`;
   function showServerHelp() {
     ctx.ask(t('Orca-Server einrichten'), '', [{ id: 'close', label: t('Schließen'), main: true }]);
     const code = s => `<code>${s}</code>`;
@@ -172,7 +173,7 @@ export function initPrint(ctx) {
         <li>${t('Adresse und Schlüssel (Token) hier eingeben')}</li>
       </ol>
       ${t('Ohne Server geht „Hier slicen“ trotzdem.')}<br>
-      <a href="${HELP_URL}" target="_blank" rel="noopener">${t('Ausführliche Anleitung (englisch)')}</a>`;
+      <a href="${HELP_URL}" target="_blank" rel="noopener">${t('Ausführliche Anleitung')}</a>`;
   }
   document.querySelectorAll('.srvInfo').forEach(b => { b.onclick = showServerHelp; });
 

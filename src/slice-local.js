@@ -84,7 +84,7 @@ const en = () => ({
   'Zertifikat am Handy installieren': 'Install the certificate on the phone',
   'Adresse und Schlüssel (Token) hier eingeben': 'Enter address and key (token) here',
   'Ohne Server geht „Hier slicen“ trotzdem.': '“Slice here” also works without a server.',
-  'Ausführliche Anleitung (englisch)': 'Detailed instructions',
+  'Ausführliche Anleitung': 'Detailed instructions',
   'Düse': 'Nozzle', 'Düse (1. Schicht / danach)': 'Nozzle (1st layer / then)',
   'Düsentemperatur aus dem Filamentprofil.': 'Nozzle temperature from the filament profile.',
   'Düsentemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Nozzle temperature set by hand – filament profile: {f} / {o} °C.',
