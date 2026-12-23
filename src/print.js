@@ -5,11 +5,12 @@
 //  One sheet "Slicen" with all settings (slice-local.js) and two buttons
 //  at the bottom:
 //   - "Hier slicen": the phone slices itself with the Mini-Slicer.
-//   - "Am Mac slicen": the Print Bridge service on the Mac (repository
+//   - "Am Server slicen": the Orca server, i.e. the Print Bridge service on a Mac (repository
 //     print-bridge, folder server/) slices with OrcaSlicer, same settings.
 //  Either way the result card offers preview, download and sending to the
-//  printer through the Mac (PrusaLink / Moonraker).
-//  This module keeps the Mac connection (address + token, /api/info).
+//  printer through the Orca server (PrusaLink / Moonraker).
+//  This module keeps the server connection (address + token, /api/info).
+//  In the code "mac" means the Orca server (it only runs on macOS so far).
 // =====================================================================
 
 /**
@@ -41,14 +42,14 @@ export function initPrint(ctx) {
   document.body.insertAdjacentHTML('beforeend', `
   <div class="sheet" id="sheetPrint">
     <div id="printSetup" style="display:none">
-      <h3>Mit dem Mac verbinden <span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span></h3>
+      <h3>Mit dem Orca-Server verbinden <button class="srvInfo" type="button" aria-label="Orca-Server einrichten">ⓘ</button> <span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span></h3>
       <div class="row"><input class="txt" id="slUrl" placeholder="https://192.168.178.XX:8443" inputmode="url" autocomplete="off"></div>
       <div class="row"><input class="txt" id="slToken" placeholder="Schlüssel aus config.toml" autocomplete="off"></div>
       <div class="row"><button class="chip on" id="slConnect">Verbinden</button><button class="chip" id="slCancel">Abbrechen</button></div>
       <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.</p>
     </div>
     <div id="printBody" style="display:none">
-      <h3>Slicen <span style="float:right;display:flex;align-items:center;gap:8px"><span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span><button class="chip" id="slSettings" style="padding:4px 10px;font-size:13px">⚙ Verbindung</button></span></h3>
+      <h3 class="slHead"><span>Slicen</span><span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span><button class="srvInfo" type="button" aria-label="Orca-Server einrichten">ⓘ</button><button class="chip" id="slSettings" style="padding:4px 10px;font-size:13px">⚙ Verbindung</button></h3>
       <div id="printLocal"></div>
     </div>
   </div>`);
@@ -58,6 +59,12 @@ export function initPrint(ctx) {
   // when the sheet opens and after every connection attempt, not in the background.
   document.head.insertAdjacentHTML('beforeend', `<style>
     .macStat { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 400; color: var(--muted, #8a8f98); }
+    .slHead { display: flex; align-items: center; gap: 8px; }
+    .slHead .macStat { margin-left: auto; line-height: 1.2; }
+    .slHead .chip { white-space: nowrap; flex: none; }
+    .srvInfo { background: none; border: 0; padding: 6px; margin: -6px -2px; font: 400 18px/1 system-ui, sans-serif; color: var(--muted, #8a8f98); cursor: pointer; flex: none; }
+    #dlgText .srvHelp { margin: 8px 0; padding-left: 20px; line-height: 1.6; }
+    #dlgText a { color: var(--accent); }
     .macDot { width: 10px; height: 10px; border-radius: 50%; background: #8a8f98; display: inline-block; flex: none; }
     .macStat[data-state=ok] .macDot { background: #3fbf74; }
     .macStat[data-state=down] .macDot { background: #e5484d; }
@@ -66,7 +73,7 @@ export function initPrint(ctx) {
   let macState = 'check';
   function showMacState() {
     const st = !(slicer.url && slicer.token) ? 'none' : macState;
-    const text = { ok: 'Mac verbunden', down: 'Mac nicht erreichbar', none: 'Mac nicht konfiguriert', check: 'Mac wird geprüft …' }[st];
+    const text = { ok: 'Orca-Server verbunden', down: 'Orca-Server nicht erreichbar', none: 'Orca-Server nicht eingerichtet', check: 'Orca-Server wird geprüft …' }[st];
     document.querySelectorAll('.macStat').forEach(el => {
       el.dataset.state = st;
       el.title = t(text);
@@ -92,7 +99,7 @@ export function initPrint(ctx) {
         { ...options, headers: { 'X-Token': slicer.token, ...(options.headers || {}) } });
     } catch {
       setMacState('down');
-      throw new Error(t('Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?'));
+      throw new Error(t('Orca-Server nicht erreichbar – WLAN/VPN an? Zertifikat installiert?'));
     }
     setMacState('ok');
     if (!res.ok) {
@@ -142,11 +149,28 @@ export function initPrint(ctx) {
     slicer.url = $('#slUrl').value.trim();
     if (slicer.url && !/^https?:\/\//.test(slicer.url)) slicer.url = 'https://' + slicer.url;
     slicer.token = $('#slToken').value.trim();
-    if (await connect()) { save(); showSetup(false); toast(t('Mit dem Mac verbunden')); }
+    if (await connect()) { save(); showSetup(false); toast(t('Mit dem Orca-Server verbunden')); }
   };
   // Cancel always leads back to the settings – the phone can slice without the Mac.
   $('#slCancel').onclick = () => open();
   $('#slSettings').onclick = () => showSetup(true);
+
+  // ⓘ: how to set up the server. A phone has no hover, so this is a dialog instead of a tooltip.
+  const HELP_URL = 'https://github.com/Koffeekooker/print-bridge/blob/main/server/README.md';
+  function showServerHelp() {
+    ctx.ask(t('Orca-Server einrichten'), '', [{ id: 'close', label: t('Schließen'), main: true }]);
+    const code = s => `<code>${s}</code>`;
+    $('#dlgText').innerHTML = `${t('Slict mit OrcaSlicer auf deinem Mac und sendet an deine Drucker.')}
+      <ol class="srvHelp">
+        <li>${t('Am Mac {f} ausführen', { f: code('server/install.sh') })}</li>
+        <li>${t('Drucker in {f} eintragen', { f: code('config.toml') })}</li>
+        <li>${t('Zertifikat am Handy installieren')}</li>
+        <li>${t('Adresse und Schlüssel (Token) hier eingeben')}</li>
+      </ol>
+      ${t('Ohne Server geht „Hier slicen“ trotzdem.')}<br>
+      <a href="${HELP_URL}" target="_blank" rel="noopener">${t('Ausführliche Anleitung (englisch)')}</a>`;
+  }
+  document.querySelectorAll('.srvInfo').forEach(b => { b.onclick = showServerHelp; });
 
   showMacState();
   if (slicer.url && slicer.token) connect(true);   // fetch the Mac's printers quietly in the background

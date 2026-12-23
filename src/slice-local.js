@@ -1,7 +1,7 @@
 // =====================================================================
 //  The sheet "Slicen": all settings, then "Hier slicen" (on the phone with
 //  the Mini-Slicer – the OrcaSlicer 2.5.3 core as WebAssembly, repository
-//  print-bridge, folder slicer/) or "Am Mac slicen" (OrcaSlicer on the Mac,
+//  print-bridge, folder slicer/) or "Am Server slicen" (OrcaSlicer on the Mac,
 //  POST /api/slice with the same Orca settings). One result card for both.
 //  Only built into the Print Bridge (imported by print.js).
 //
@@ -14,7 +14,7 @@
 //  bed temperature, walls, infill + pattern, top/bottom shell layers, brim,
 //  supports); everything else, layer heights included, comes unchanged from
 //  Orca's system profiles. Printers that only the Mac knows (config.toml,
-//  e.g. U1, MINI) are offered too, but only "Am Mac slicen" works for them.
+//  e.g. U1, MINI) are offered too, but only "Am Server slicen" works for them.
 //  Sending goes through the Print Bridge service on the Mac
 //  (POST /api/gcode, then /api/jobs/{job}/send), because a page on
 //  HTTPS may not talk to PrusaLink (plain HTTP) directly.
@@ -49,17 +49,17 @@ const stage = text => STAGES.find(([en]) => text.startsWith(en))?.[1] || text;
 // English texts (a function, so that the STL Viewer build drops them)
 const en = () => ({
   'Sehr großes Modell': 'Very large model', 'Trotzdem slicen': 'Slice anyway',
-  'Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Mac zu slicen.':
-    'The model has {n} million triangles. Slicing needs at least about {gb} GB of memory for it; this device reports {dev} GB. It may fail. Safer: simplify the model first or slice on the Mac.',
-  'Hier slicen': 'Slice here', 'Am Mac slicen': 'Slice on the Mac', 'Slicen': 'Slice',
-  '{p} · nur Mac': '{p} · Mac only',
-  'Dieser Drucker wird nur am Mac gesliced.': 'This printer is sliced on the Mac only.',
-  'Am Mac slicen: dieser Drucker fehlt in der Mac-Konfiguration (config.toml).':
-    'Slice on the Mac: this printer is missing in the Mac configuration (config.toml).',
-  'Am Mac slicen: erst mit dem Mac verbinden (⚙ Verbindung).': 'Slice on the Mac: connect to the Mac first (⚙ Connection).',
-  'Slicen auf dem Mac … {s} s': 'Slicing on the Mac … {s} s', 'Lade G-Code vom Mac …': 'Loading the G-code from the Mac …',
-  'Handy': 'phone', 'Mac': 'Mac',
-  'Vom Mac ohne Vorschaubilder fürs Druckerdisplay.': 'From the Mac without thumbnails for the printer display.',
+  'Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Server zu slicen.':
+    'The model has {n} million triangles. Slicing needs at least about {gb} GB of memory for it; this device reports {dev} GB. It may fail. Safer: simplify the model first or slice on the server.',
+  'Hier slicen': 'Slice here', 'Am Server slicen': 'Slice on the server', 'Slicen': 'Slice',
+  '{p} · nur Server': '{p} · server only',
+  'Dieser Drucker wird nur am Orca-Server gesliced.': 'This printer is sliced on the Orca server only.',
+  'Am Server slicen: dieser Drucker fehlt in der Server-Konfiguration (config.toml).':
+    'Slice on the server: this printer is missing in the server configuration (config.toml).',
+  'Am Server slicen: erst mit dem Orca-Server verbinden (⚙ Verbindung).': 'Slice on the server: connect to the Orca server first (⚙ Connection).',
+  'Slicen am Orca-Server … {s} s': 'Slicing on the Orca server … {s} s', 'Lade G-Code vom Server …': 'Loading the G-code from the server …',
+  'Handy': 'phone', 'Orca-Server': 'Orca server',
+  'Vom Orca-Server ohne Vorschaubilder fürs Druckerdisplay.': 'From the Orca server without thumbnails for the printer display.',
   'Deck': 'Top', 'Boden': 'Bottom', 'Profil ({n})': 'Profile ({n})',
   'Feste Anzahl – die Mindestdicke aus dem Profil ({t} / {b} mm) gilt dann nicht.':
     'Fixed count – the minimum thickness of the profile ({t} / {b} mm) no longer applies.',
@@ -68,8 +68,16 @@ const en = () => ({
   'Betttemperatur aus dem Filamentprofil.': 'Bed temperature from the filament profile.',
   'Betttemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Bed temperature set by hand – filament profile: {f} / {o} °C.',
   'Bett (1. Schicht / danach)': 'Bed (1st layer / then)',
-  'Mac verbunden': 'Mac connected', 'Mac nicht erreichbar': 'Mac not reachable',
-  'Mac nicht konfiguriert': 'Mac not configured', 'Mac wird geprüft …': 'Checking the Mac …',
+  'Orca-Server verbunden': 'Orca server connected', 'Orca-Server nicht erreichbar': 'Orca server not reachable',
+  'Orca-Server nicht eingerichtet': 'Orca server not set up', 'Orca-Server wird geprüft …': 'Checking the Orca server …',
+  // help (ⓘ next to the connection, print.js)
+  'Orca-Server einrichten': 'Set up the Orca server', 'Schließen': 'Close',
+  'Slict mit OrcaSlicer auf deinem Mac und sendet an deine Drucker.': 'Slices with OrcaSlicer on your Mac and sends to your printers.',
+  'Am Mac {f} ausführen': 'On the Mac, run {f}', 'Drucker in {f} eintragen': 'Enter your printers in {f}',
+  'Zertifikat am Handy installieren': 'Install the certificate on the phone',
+  'Adresse und Schlüssel (Token) hier eingeben': 'Enter address and key (token) here',
+  'Ohne Server geht „Hier slicen“ trotzdem.': '“Slice here” also works without a server.',
+  'Ausführliche Anleitung (englisch)': 'Detailed instructions',
   'Düse': 'Nozzle', 'Düse (1. Schicht / danach)': 'Nozzle (1st layer / then)',
   'Düsentemperatur aus dem Filamentprofil.': 'Nozzle temperature from the filament profile.',
   'Düsentemperatur von Hand – im Filamentprofil: {f} / {o} °C.': 'Nozzle temperature set by hand – filament profile: {f} / {o} °C.',
@@ -84,10 +92,10 @@ const en = () => ({
   'Slicen starten': 'Start slicing',
   'Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.':
     'Organic supports from {w}° overhang – as set under Check → Overhang.',
-  'Gesliced wird das Modell so, wie es hier liegt, in der Mitte des Druckbetts – hier und am Mac mit denselben Einstellungen. Schichthöhen kommen aus dem Profil.':
-    'The model is sliced as it is shown here, in the middle of the bed – here and on the Mac with the same settings. Layer heights come from the profile.',
-  'Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.':
-    'This printer is not in the Mac configuration (config.toml) – download the G-code and load it on the printer.',
+  'Gesliced wird das Modell so, wie es hier liegt, in der Mitte des Druckbetts – hier und am Server mit denselben Einstellungen. Schichthöhen kommen aus dem Profil.':
+    'The model is sliced as it is shown here, in the middle of the bed – here and on the server with the same settings. Layer heights come from the profile.',
+  'Dieser Drucker ist nicht in der Server-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.':
+    'This printer is not in the server configuration (config.toml) – download the G-code and load it on the printer.',
   'Vorschau': 'Preview', 'G-Code herunterladen': 'Download G-code',
   'An Drucker senden': 'Send to printer', 'Senden und drucken': 'Send and print', 'Wirklich drucken?': 'Really print?',
   'Rechenzeit': 'Slicing time', 'Druckzeit': 'Print time', 'Schichten': 'Layers',
@@ -99,8 +107,8 @@ const en = () => ({
   'Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.':
     'The slicer needs the app to restart once, so it may use several processor cores.',
   'Neu laden': 'Reload',
-  'Zum Senden mit dem Mac verbinden (⚙ Verbindung).': 'To send, connect to the Mac (⚙ Connection).',
-  'Sende an den Mac …': 'Sending to the Mac …', 'Sende an den Drucker …': 'Sending to the printer …',
+  'Zum Senden mit dem Orca-Server verbinden (⚙ Verbindung).': 'To send, connect to the Orca server (⚙ Connection).',
+  'Sende an den Server …': 'Sending to the server …', 'Sende an den Drucker …': 'Sending to the printer …',
   'Lese G-Code …': 'Reading G-code …',
   'Schicht {n} / {m} · Z {z} mm': 'Layer {n} / {m} · Z {z} mm',
   'Außenwand': 'Outer wall', 'Innenwand': 'Inner wall', 'Massiv': 'Solid', 'Sonstiges': 'Other',
@@ -178,7 +186,7 @@ export function initLocalSlicer(ctx, mac) {
   function printerChoices() {
     const own = Object.keys(S.PRINTERS).map(k => [k, S.PRINTERS[k].label]);
     const macOnly = macPrinters().filter(p => !localMachines().includes(p.machine))
-      .map(p => ['mac:' + p.id, t('{p} · nur Mac', { p: p.name })]);
+      .map(p => ['mac:' + p.id, t('{p} · nur Server', { p: p.name })]);
     return own.concat(macOnly);
   }
   /** the selected key; a Mac printer while not connected falls back to the slicer's printer */
@@ -250,7 +258,7 @@ export function initLocalSlicer(ctx, mac) {
       <p class="hint" id="lsSupHint"></p>
       <div id="lsIso" style="display:none"><p class="hint">Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.</p>
         <div class="row" style="margin-top:8px"><button class="chip" id="lsReload">Neu laden</button></div></div>
-      <div class="row" style="margin-top:10px"><button class="chip on big2" id="lsSlice">Hier slicen</button><button class="chip on big2" id="lsMac">Am Mac slicen</button></div>
+      <div class="row" style="margin-top:10px"><button class="chip on big2" id="lsSlice">Hier slicen</button><button class="chip on big2" id="lsMac">Am Server slicen</button></div>
       <p class="hint" id="lsWhereHint"></p>
       <div id="lsResult" style="display:none">
         <table class="kv" id="lsResTable"></table>
@@ -261,7 +269,7 @@ export function initLocalSlicer(ctx, mac) {
         <div class="row" id="lsSendRow"><button class="chip" id="lsSend">An Drucker senden</button><button class="chip" id="lsSendPrint">Senden und drucken</button></div>
         <p class="hint" id="lsSendHint"></p>
       </div>
-      <p class="hint">Gesliced wird das Modell so, wie es hier liegt, in der Mitte des Druckbetts – hier und am Mac mit denselben Einstellungen. Schichthöhen kommen aus dem Profil.</p>`;
+      <p class="hint">Gesliced wird das Modell so, wie es hier liegt, in der Mitte des Druckbetts – hier und am Server mit denselben Einstellungen. Schichthöhen kommen aus dem Profil.</p>`;
 
     const bindSel = (sel, key, conv = Number) => ($(sel).onchange = () => { st.settings[key] = conv($(sel).value); changed(); });
     $('#lsPrn').onchange = async () => {
@@ -405,9 +413,9 @@ export function initLocalSlicer(ctx, mac) {
     $('#lsIso').style.display = !local || self.crossOriginIsolated ? 'none' : 'block';
     $('#lsSlice').disabled = !local || !self.crossOriginIsolated;
     $('#lsMac').disabled = !!info && !targets.length;
-    $('#lsWhereHint').textContent = !local ? t('Dieser Drucker wird nur am Mac gesliced.')
-      : !mac.configured() ? t('Am Mac slicen: erst mit dem Mac verbinden (⚙ Verbindung).')
-      : info && !targets.length ? t('Am Mac slicen: dieser Drucker fehlt in der Mac-Konfiguration (config.toml).') : '';
+    $('#lsWhereHint').textContent = !local ? t('Dieser Drucker wird nur am Orca-Server gesliced.')
+      : !mac.configured() ? t('Am Server slicen: erst mit dem Orca-Server verbinden (⚙ Verbindung).')
+      : info && !targets.length ? t('Am Server slicen: dieser Drucker fehlt in der Server-Konfiguration (config.toml).') : '';
   }
 
   function changed() { save(); marks(); invalidate(); }
@@ -455,8 +463,8 @@ export function initLocalSlicer(ctx, mac) {
     if (ps.some(p => p.id === pick)) $('#lsPrinter').value = pick;
     $('#lsPrinterRow').style.display = ps.length > 1 ? '' : 'none';
     $('#lsSendRow').style.display = info && !ps.length ? 'none' : '';
-    $('#lsSendHint').textContent = !info ? t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')
-      : ps.length ? '' : t('Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.');
+    $('#lsSendHint').textContent = !info ? t('Zum Senden mit dem Orca-Server verbinden (⚙ Verbindung).')
+      : ps.length ? '' : t('Dieser Drucker ist nicht in der Server-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.');
   }
 
   // ---------- thumbnails for the printer display ----------
@@ -564,7 +572,7 @@ export function initLocalSlicer(ctx, mac) {
       if (warn) {
         busy.hide();
         const go = await ask(t('Sehr großes Modell'),
-          t('Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Mac zu slicen.',
+          t('Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Server zu slicen.',
             { n: (triangleCount(stl) / 1e6).toFixed(1), gb: warn.gb.toFixed(1), dev: warn.deviceGB }),
           [{ id: 'cancel', label: t('Abbrechen') }, { id: 'go', label: t('Trotzdem slicen'), main: true }]);
         if (go !== 'go') throw Object.assign(new Error('canceled'), { canceled: true });
@@ -600,7 +608,7 @@ export function initLocalSlicer(ctx, mac) {
     if (!mac.configured()) { mac.showSetup(true); return; }
     if (!mac.info() && !(await mac.connect())) return;
     const targets = macTargets();
-    if (!targets.length) { marks(); toast(t('Am Mac slicen: dieser Drucker fehlt in der Mac-Konfiguration (config.toml).')); return; }
+    if (!targets.length) { marks(); toast(t('Am Server slicen: dieser Drucker fehlt in der Server-Konfiguration (config.toml).')); return; }
     const m = targets.find(p => p.id === st.printer) || targets[0];
     running = true;
     invalidate();
@@ -624,12 +632,12 @@ export function initLocalSlicer(ctx, mac) {
     fd.append('filament', pr.filament);
     fd.append('sets', JSON.stringify(S.orcaSettings(settings)));
     const t0 = Date.now();
-    await busy.show(t('Slicen auf dem Mac … {s} s', { s: 0 }));
-    const tick = setInterval(() => busy.set(t('Slicen auf dem Mac … {s} s', { s: Math.round((Date.now() - t0) / 1000) })), 500);
+    await busy.show(t('Slicen am Orca-Server … {s} s', { s: 0 }));
+    const tick = setInterval(() => busy.set(t('Slicen am Orca-Server … {s} s', { s: Math.round((Date.now() - t0) / 1000) })), 500);
     try {
       const r = await (await mac.api('/api/slice', { method: 'POST', body: fd })).json();
       clearInterval(tick);
-      busy.set(t('Lade G-Code vom Mac …'));
+      busy.set(t('Lade G-Code vom Server …'));
       const gcode = await (await mac.api(`/api/jobs/${r.job}/gcode`)).text();
       result = { gcode, stats: S.parseStats(gcode.slice(-400000)), seconds: r.slice_seconds, where: 'mac', name,
                  file: r.file, process: pr.process, settings, machine: m.machine, job: r.job, jobPrinter: m.id, parsed: null };
@@ -661,10 +669,10 @@ export function initLocalSlicer(ctx, mac) {
       [t('Schichten'), stats.layers ?? '–'],
       [t('Düse (1. Schicht / danach)'), stats.nozzleFirst != null ? `${stats.nozzleFirst} / ${stats.nozzleOther} °C` : '–'],
       [t('Bett (1. Schicht / danach)'), stats.bedFirst != null ? `${stats.bedFirst} / ${stats.bedOther} °C` : '–'],
-      [t('Rechenzeit'), `${fmt(result.seconds, 1)} s · ${t(result.where === 'mac' ? 'Mac' : 'Handy')}`],
+      [t('Rechenzeit'), `${fmt(result.seconds, 1)} s · ${t(result.where === 'mac' ? 'Orca-Server' : 'Handy')}`],
     ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('');
     $('#lsResHint').textContent = result.where === 'mac' && !/; thumbnail\w* begin /.test(result.gcode.slice(0, 200000))
-      ? t('Vom Mac ohne Vorschaubilder fürs Druckerdisplay.') : '';
+      ? t('Vom Orca-Server ohne Vorschaubilder fürs Druckerdisplay.') : '';
     $('#lsResult').style.display = 'block';
     $('#lsResult').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     resetPrintButton();
@@ -699,11 +707,11 @@ export function initLocalSlicer(ctx, mac) {
   // ---------- send via the Mac ----------
   async function send(print) {
     if (!result) return;
-    if (!mac.info() && !(await mac.connect(true))) { toast(t('Zum Senden mit dem Mac verbinden (⚙ Verbindung).')); mac.showSetup(true); return; }
+    if (!mac.info() && !(await mac.connect(true))) { toast(t('Zum Senden mit dem Orca-Server verbinden (⚙ Verbindung).')); mac.showSetup(true); return; }
     refreshPrinters();
     const pid = $('#lsPrinter').value;
-    if (!pid) { toast(t('Dieser Drucker ist nicht in der Mac-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.')); return; }
-    await busy.show(t('Sende an den Mac …'));
+    if (!pid) { toast(t('Dieser Drucker ist nicht in der Server-Konfiguration (config.toml) – G-Code herunterladen und am Drucker laden.')); return; }
+    await busy.show(t('Sende an den Server …'));
     try {
       if (!result.job || result.jobPrinter !== pid) {
         const fd = new FormData();

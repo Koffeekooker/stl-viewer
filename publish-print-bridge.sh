@@ -38,7 +38,7 @@ fi
 # Manifest: same features, other name (icons stay those of print-bridge)
 sed -e 's/"name": "STL Viewer"/"name": "Print Bridge"/' \
     -e 's/"short_name": "STL Viewer"/"short_name": "Print Bridge"/' \
-    -e 's/"description": "[^"]*"/"description": "STL-Viewer mit Drucken: auf dem Mac mit OrcaSlicer slicen und an die eigenen Drucker senden."/' \
+    -e 's/"description": "[^"]*"/"description": "STL-Viewer mit Drucken: am Handy oder am Orca-Server slicen und an die eigenen Drucker senden."/' \
     manifest.webmanifest > "$B/manifest.webmanifest"
 
 # ---------- checks: what the Print Bridge relies on ----------

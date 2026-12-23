@@ -13,7 +13,7 @@ recently opened files (stored offline) · Android “Share → STL Viewer”.
 
 - **STL Viewer** (this repository): for on the road, printers at work or at friends'.
 - **Print Bridge** ([print-bridge](https://github.com/Koffeekooker/print-bridge)): the same app plus a
-  **Slice** button – slice on the phone (Mini-Slicer) or on your own Mac with OrcaSlicer and
+  **Slice** button – slice on the phone (Mini-Slicer) or on the Orca server (OrcaSlicer on your own Mac) and
   send straight to your own printers.
 
 All app source lives here. The print feature is in `src/print.js`, `src/slice-local.js` and

@@ -201,7 +201,7 @@ export const I18N = {
     'Zwei Punkte antippen (rastet an Ecken ein)': 'Tap two points (snaps to corners)',
 
     // --- printing (Print Bridge) ---
-    'Mit dem Mac verbinden': 'Connect to the Mac',
+    'Mit dem Orca-Server verbinden': 'Connect to the Orca server',
     'Schlüssel aus config.toml': 'Key from config.toml',
     'Verbinden': 'Connect', 'Abbrechen': 'Cancel',
     'Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.':
@@ -213,10 +213,9 @@ export const I18N = {
     'Wirklich drucken?': 'Really print?', 'G-Code': 'G-code',
     'Gesliced wird das Modell genau so, wie es hier liegt (nur sichtbare Teile).':
       'The model is sliced exactly as it lies here (visible parts only).',
-    'Mac nicht erreichbar – WLAN/VPN an? Zertifikat installiert?': 'Mac not reachable – Wi-Fi/VPN on? Certificate installed?',
+    'Orca-Server nicht erreichbar – WLAN/VPN an? Zertifikat installiert?': 'Orca server not reachable – Wi-Fi/VPN on? Certificate installed?',
     'Verbindung fehlgeschlagen: {e}': 'Connection failed: {e}',
-    'Mit dem Mac verbunden': 'Connected to the Mac',
-    'Slicen auf dem Mac … {s} s': 'Slicing on the Mac … {s} s',
+    'Mit dem Orca-Server verbunden': 'Connected to the Orca server',
     'Slicen fehlgeschlagen: {e}': 'Slicing failed: {e}',
     'Druckzeit': 'Print time', 'Filament': 'Filament', 'Schichten': 'Layers', 'Datei': 'File',
     'Druck auf {p} gestartet': 'Print started on {p}',
