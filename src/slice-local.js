@@ -46,6 +46,13 @@ const STAGES = [
 ];
 const stage = text => STAGES.find(([en]) => text.startsWith(en))?.[1] || text;
 
+// Texts for the very first start (see "very first start" below)
+const FIRST = {
+  loading: 'Der Slicer wird einmalig geladen (etwa 25 MB). Bitte kurz warten, danach muss die App einmal neu starten.',
+  ready: 'Der Slicer ist geladen. Die App muss einmal neu starten, dann geht „Hier slicen“, auch ohne Internet. Dein Modell wird wieder geöffnet.',
+  failed: 'Der Slicer kann in diesem Browser nicht starten. Bitte die App in Chrome 133 oder neuer öffnen, nicht in einem privaten Tab.',
+};
+
 // English texts (a function, so that the STL Viewer build drops them)
 const en = () => ({
   'Sehr großes Modell': 'Very large model', 'Trotzdem slicen': 'Slice anyway',
@@ -104,9 +111,10 @@ const en = () => ({
   'Slicen fehlgeschlagen: {e}': 'Slicing failed: {e}',
   'Dieser Browser kann den Slicer nicht starten ({e}). Nötig ist Chrome 133 oder neuer.':
     'This browser cannot run the slicer ({e}). Chrome 133 or newer is needed.',
-  'Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.':
-    'The slicer needs the app to restart once, so it may use several processor cores.',
-  'Neu laden': 'Reload',
+  'Erster Start': 'First start', 'Jetzt neu starten': 'Restart now', 'Später': 'Later', 'OK': 'OK',
+  [FIRST.loading]: 'The slicer is being loaded once (about 25 MB). Please wait a moment, then the app has to restart once.',
+  [FIRST.ready]: 'The slicer is loaded. The app has to restart once, then “Slice here” works, also without internet. Your model is opened again.',
+  [FIRST.failed]: 'The slicer cannot start in this browser. Please open the app in Chrome 133 or newer, not in a private tab.',
   'Zum Senden mit dem Orca-Server verbinden (⚙ Verbindung).': 'To send, connect to the Orca server (⚙ Connection).',
   'Sende an den Server …': 'Sending to the server …', 'Sende an den Drucker …': 'Sending to the printer …',
   'Lese G-Code …': 'Reading G-code …',
@@ -256,8 +264,8 @@ export function initLocalSlicer(ctx, mac) {
         <button class="chip" data-lssup="off">Aus</button><button class="chip" data-lssup="bed">Vom Bett</button>
         <button class="chip" data-lssup="everywhere">Überall</button></div>
       <p class="hint" id="lsSupHint"></p>
-      <div id="lsIso" style="display:none"><p class="hint">Der Slicer braucht einmal einen Neustart der App, damit er mehrere Rechenkerne nutzen darf.</p>
-        <div class="row" style="margin-top:8px"><button class="chip" id="lsReload">Neu laden</button></div></div>
+      <div id="lsIso" style="display:none"><b>Erster Start</b><p id="lsIsoText"></p>
+        <button class="chip on" id="lsReload">Jetzt neu starten</button></div>
       <div class="row" style="margin-top:10px"><button class="chip on big2" id="lsSlice">Hier slicen</button><button class="chip on big2" id="lsMac">Am Server slicen</button></div>
       <p class="hint" id="lsWhereHint"></p>
       <div id="lsResult" style="display:none">
@@ -320,7 +328,7 @@ export function initLocalSlicer(ctx, mac) {
       $$(`[data-${attr}]`).forEach(b => (b.onclick = () => { st.settings[key] = conv(b.dataset[attr]); changed(); }));
     $('#lsSlice').onclick = run;
     $('#lsMac').onclick = runMac;
-    $('#lsReload').onclick = () => location.reload();
+    $('#lsReload').onclick = () => ctx.restart();
     $('#lsPreview').onclick = showPreview;
     $('#lsDownload').onclick = download;
     $('#lsSend').onclick = () => send(false);
@@ -401,6 +409,22 @@ export function initLocalSlicer(ctx, mac) {
       : t('Düsentemperatur aus dem Filamentprofil.');
   }
 
+  // ---------- very first start ----------
+  // Slicing needs cross-origin isolation, which only the service worker provides (sw-slicer.js),
+  // i.e. from the second page load on. Until then: say so clearly instead of a dead button.
+  let firstState = ctx.restarted() ? 'failed' : 'loading';      // loading -> ready (restart) | failed
+  if (!self.crossOriginIsolated && firstState === 'loading') {
+    (navigator.serviceWorker ? navigator.serviceWorker.ready : Promise.reject())
+      .then(() => { firstState = 'ready'; }, () => { firstState = 'failed'; })
+      .then(() => { if ($('#lsIso')) marks(); });
+  }
+  async function explainFirstStart() {
+    const buttons = firstState === 'ready'
+      ? [{ id: 'later', label: t('Später') }, { id: 'restart', label: t('Jetzt neu starten'), main: true }]
+      : [{ id: 'later', label: t('OK'), main: true }];
+    if (await ctx.ask(t('Erster Start'), t(FIRST[firstState]), buttons) === 'restart') ctx.restart();
+  }
+
   function marks() {
     const s = st.settings;
     $('#lsLoad').classList.toggle('on', dirty());
@@ -411,7 +435,9 @@ export function initLocalSlicer(ctx, mac) {
       t('Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.', { w: ctx.overAngle() });
     const local = isLocal(), info = mac.info(), targets = info ? macTargets() : [];
     $('#lsIso').style.display = !local || self.crossOriginIsolated ? 'none' : 'block';
-    $('#lsSlice').disabled = !local || !self.crossOriginIsolated;
+    $('#lsIsoText').textContent = t(FIRST[firstState]);
+    $('#lsReload').style.display = firstState === 'ready' ? '' : 'none';
+    $('#lsSlice').disabled = !local;      // on the first start it stays active and explains (run)
     $('#lsMac').disabled = !!info && !targets.length;
     $('#lsWhereHint').textContent = !local ? t('Dieser Drucker wird nur am Orca-Server gesliced.')
       : !mac.configured() ? t('Am Server slicen: erst mit dem Orca-Server verbinden (⚙ Verbindung).')
@@ -546,7 +572,7 @@ export function initLocalSlicer(ctx, mac) {
 
   async function run() {
     if (!ctx.content() || running || !S || !isLocal()) return;
-    if (!self.crossOriginIsolated) { marks(); return; }
+    if (!self.crossOriginIsolated) { marks(); explainFirstStart(); return; }
     running = true;
     invalidate();                       // the old result goes while a new one is computed
     let canceled = false;

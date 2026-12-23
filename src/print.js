@@ -23,6 +23,8 @@
  *   closeSheets()
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
  *   overAngle()      – overhang angle of the viewer (degrees from vertical)
+ *   restart()        – reload the app and open the current model again
+ *   restarted()      – was this page load such a restart?
  * Returns { open, invalidate }.
  */
 import { ICONS } from './icons.js';
@@ -59,6 +61,8 @@ export function initPrint(ctx) {
   // when the sheet opens and after every connection attempt, not in the background.
   document.head.insertAdjacentHTML('beforeend', `<style>
     .macStat { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 400; color: var(--muted, #8a8f98); }
+    #lsIso { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px; font-size: 14px; }
+    #lsIso p { margin: 6px 0 10px; }
     .slHead { display: flex; align-items: center; gap: 8px; }
     .slHead .macStat { margin-left: auto; line-height: 1.2; }
     .slHead .chip { white-space: nowrap; flex: none; }

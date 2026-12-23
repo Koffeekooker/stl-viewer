@@ -18,7 +18,8 @@ The owner does not want separate code bases. Therefore, for **every** change to 
   `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
 - What `initPrint(ctx)` receives from `src/main.js` (list at the top of `src/print.js`): `$`, `$$`, `toast`,
   `fmt`, `escapeHtml`, `t`, `ask` (dialog with buttons; each button carries `data-id`), `busy` (`show`/`set`/`hide`), `content()`,
-  `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`.
+  `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`,
+  `restart()`, `restarted()` (very first start).
   Whoever changes any of these also adapts `print.js` and `slice-local.js`.
 - User interface: CSS variables (`--bg`, `--panel`, `--line`, `--accent` …) and the classes `.chip`,
   `.row`, `.lbl`, `.hint`, `.tabs`, `table.kv`, `select.wide`, `.big2`; `#busy .card` (cancel button),

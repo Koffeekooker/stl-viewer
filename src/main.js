@@ -1443,7 +1443,16 @@ function updateInfo() {
 //  UI wiring
 // =====================================================================
 if (__PRINT__) {
+  // Restart after the very first start (service worker): remember the model for this tab only
+  const REOPEN = storeKey('reopen');
+  let reopen = null;
+  try { reopen = JSON.parse(sessionStorage.getItem(REOPEN)); sessionStorage.removeItem(REOPEN); } catch { /* ignore */ }
   printApi = initPrint({
+    restart: () => {
+      try { sessionStorage.setItem(REOPEN, JSON.stringify({ name: currentFile?.name, size: currentFile?.size })); } catch { /* ignore */ }
+      location.reload();
+    },
+    restarted: () => !!reopen,
     $, $$, toast, fmt, escapeHtml, closeSheets, t, busy, ask,
     content: () => content,
     visibleParts,
@@ -1457,6 +1466,10 @@ if (__PRINT__) {
       if (content) { placeModel(); setView('iso'); } else setView('iso');
     },
   });
+  if (reopen?.name) (async () => {
+    const f = await findRecent(reopen.name, reopen.size);
+    if (f) { await loadFile(f.blob, f.name); $('#bPrint').click(); }
+  })();
 }
 // Bottom bar: one sheet per working step. Info and settings are opened
 // from the top (dimensions badge, ⚙ button).
