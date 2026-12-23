@@ -6,7 +6,7 @@
 //
 //  Steps (in this order, each one makes the next possible):
 //   1. weld corners that lie on the same spot (0.1 µm tolerance)
-//   2. delete triangles without area and duplicate triangles
+//   2. delete duplicate triangles, and those without area if they are only junk
 //   3. separate bodies that only touch along an edge (non-manifold):
 //      the shared corners get one copy per body
 //   4. orient all triangles consistently, walking from neighbour to
@@ -43,14 +43,33 @@ export function repairMesh(positions, onStep = () => {}) {
   // ---------- 2. degenerate + duplicate triangles ----------
   onStep(2, 5);
   let T = [];                            // triangles as [a, b, c]
+  const thin = new Set();                // those without area (three different corners in a line)
   const seen = new Set();
   for (let i = 0; i < src.length; i += 3) {
     const a = src[i], b = src[i + 1], c = src[i + 2];
-    if (a === b || b === c || a === c || cross(a, b, c) < 4e-16) { report.removed++; continue; }
+    if (a === b || b === c || a === c) { report.removed++; continue; }
     const s = [a, b, c].sort((x, y) => x - y).join(',');
     if (seen.has(s)) { report.removed++; continue; }
     seen.add(s);
-    T.push([a, b, c]);
+    const tri = [a, b, c];
+    if (cross(a, b, c) < 4e-16) thin.add(tri);
+    T.push(tri);
+  }
+  // Triangles without area usually close the surface between their neighbours: removing them would
+  // tear holes. Remove them only if the mesh is better off without (same rule as computeStats).
+  if (thin.size) {
+    const problems = list => {
+      const count = new Map();
+      for (const t of list) for (let k = 0; k < 3; k++) {
+        const key = edgeKey(t[k], t[(k + 1) % 3]);
+        count.set(key, (count.get(key) || 0) + 1);
+      }
+      let n = 0;
+      for (const c of count.values()) if (c !== 2) n++;
+      return n;
+    };
+    const without = T.filter(t => !thin.has(t));
+    if (problems(without) < problems(T)) { report.removed += thin.size; T = without; }
   }
 
   // edge -> list of triangle numbers

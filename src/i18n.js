@@ -96,7 +96,7 @@ export const I18N = {
     'Loch (offene Kante) ·': 'hole (open edge) ·',
     'non-manifold ·': 'non-manifold ·',
     'verdrehte Fläche ·': 'flipped face ·',
-    'Dreieck ohne Fläche': 'triangle without area',
+    'Dreieck ohne Fläche (harmlos)': 'triangle without area (harmless)',
     'Überhänge': 'Overhangs',
     'Anzeigen': 'Show',
     'Winkel von der Senkrechten. Gelb = knapp über der Grenze, Rot = fast waagerecht. Flächen auf dem Bett zählen nicht.':
@@ -111,7 +111,7 @@ export const I18N = {
     'offene Kante (Loch)': 'open edge (hole)', 'offene Kanten (Löcher)': 'open edges (holes)',
     'non-manifold Kante': 'non-manifold edge', 'non-manifold Kanten': 'non-manifold edges',
     'Kante an verdrehter Fläche': 'edge at a flipped face', 'Kanten an verdrehten Flächen': 'edges at flipped faces',
-    'Dreiecke ohne Fläche': 'triangles without area',
+    'Dreiecke ohne Fläche (harmlos)': 'triangles without area (harmless)',
     'Flächen zeigen nach innen': 'faces point inwards',
     '✓ geschlossen, keine Fehler': '✓ closed, no errors',
     'Sehr großes Modell – nicht geprüft.': 'Very large model – not checked.',

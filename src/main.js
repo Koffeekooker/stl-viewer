@@ -486,7 +486,8 @@ function assignPartColors() {
  *    open edge     – only 1 triangle   -> hole in the surface
  *    non-manifold  – 3 or more         -> faces touching in a "fan"
  *    flipped       – 2, same direction -> one face is turned inside out
- *    degenerate    – triangle without area (slicers may choke on them)
+ *    degenerate    – triangle without area. Harmless as long as the surface is closed: only a
+ *                    note, no error (e.g. the original Benchy has 11 of them)
  *  The problem edges are returned as line segments so they can be drawn. */
 function computeStats(g) {
   let vol = 0, area = 0, tris = 0, degenerate = 0;
@@ -514,28 +515,49 @@ function computeStats(g) {
   const idx = m.index.array, n = m.attributes.position.count, pos = m.attributes.position.array;
   // per undirected edge: how many triangles use it, and the sum of their
   // directions (+1 = low->high vertex index, -1 = high->low)
-  const count = new Map(), dir = new Map();
+  let count, dir;
   const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
-  const skip = new Uint8Array(tris);           // triangles without area
+  const skip = new Uint8Array(tris);           // 1 = two corners are the same point, 2 = without area
+  let thin = 0;
   for (let i = 0; i < idx.length; i += 3) {
-    // triangles without area are reported separately, not as holes
+    if (idx[i] === idx[i + 1] || idx[i + 1] === idx[i + 2] || idx[i] === idx[i + 2]) { skip[i / 3] = 1; continue; }
     const i0 = idx[i] * 3, i1 = idx[i + 1] * 3, i2 = idx[i + 2] * 3;
     e1.set(pos[i1] - pos[i0], pos[i1 + 1] - pos[i0 + 1], pos[i1 + 2] - pos[i0 + 2]);
     e2.set(pos[i2] - pos[i0], pos[i2 + 1] - pos[i0 + 1], pos[i2 + 2] - pos[i0 + 2]);
-    if (e1.cross(e2).lengthSq() < 4e-16) { skip[i / 3] = 1; continue; }
-    for (let k = 0; k < 3; k++) {
-      const u = idx[i + k], v = idx[i + (k + 1) % 3];
-      const key = u < v ? u * n + v : v * n + u;
-      count.set(key, (count.get(key) || 0) + 1);
-      dir.set(key, (dir.get(key) || 0) + (u < v ? 1 : -1));
+    if (e1.cross(e2).lengthSq() < 4e-16) { skip[i / 3] = 2; thin++; }
+  }
+  // Counts the edges, leaving out triangles with skip >= limit; returns the number of problem edges
+  const countEdges = limit => {
+    count = new Map(); dir = new Map();
+    for (let i = 0; i < idx.length; i += 3) {
+      const s = skip[i / 3];
+      if (s === 1 || s >= limit) continue;
+      for (let k = 0; k < 3; k++) {
+        const u = idx[i + k], v = idx[i + (k + 1) % 3];
+        const key = u < v ? u * n + v : v * n + u;
+        count.set(key, (count.get(key) || 0) + 1);
+        dir.set(key, (dir.get(key) || 0) + (u < v ? 1 : -1));
+      }
     }
+    let problems = 0;
+    for (const [key, cnt] of count) if (cnt !== 2 || dir.get(key) !== 0) problems++;
+    return problems;
+  };
+  // A triangle without area usually closes the surface between its neighbours, so it has to be
+  // counted – leaving it out would look like a hole. It can also be loose junk on a closed surface;
+  // then the mesh is fine without it. The reading with fewer problems is the right one.
+  let limit = 3;
+  const withThin = countEdges(3);
+  if (thin && withThin) {
+    limit = 2;
+    if (countEdges(2) >= withThin) { limit = 3; countEdges(3); }
   }
   // flag every triangle that touches a problem edge, so it can be coloured
   // (index = triangle number in the original, unmerged geometry)
   const triFlag = new Uint8Array(tris);       // 0 ok, 1 hole, 2 non-manifold, 3 flipped
   const rank = [0, 3, 2, 1];                   // which flag wins if several apply
   for (let i = 0; i < idx.length; i += 3) {
-    if (skip[i / 3]) continue;
+    if (skip[i / 3] === 1 || skip[i / 3] >= limit) continue;
     for (let k = 0; k < 3; k++) {
       const u = idx[i + k], v = idx[i + (k + 1) % 3];
       if (u === v) continue;
@@ -590,7 +612,8 @@ function makeErrorMarkers(stats) {
   stats.err = null;   // the arrays now live in the GPU buffers
   return grp;
 }
-const hasMeshErrors = st => (st.openEdges || 0) + (st.badEdges || 0) + (st.flipped || 0) + st.degenerate > 0 || st.inverted;
+// triangles without area alone are no error (see computeStats)
+const hasMeshErrors = st => (st.openEdges || 0) + (st.badEdges || 0) + (st.flipped || 0) > 0 || st.inverted;
 
 const visibleParts = () => parts.filter(p => p.visible);
 
@@ -781,16 +804,18 @@ function setOver(on) {
 // =====================================================================
 let errorsOn = false;
 
-function meshSummary(list = visibleParts()) {
+/** Text for the result of the mesh check; note = also mention harmless triangles without area */
+function meshSummary(list = visibleParts(), note = true) {
   const sum = k => list.reduce((s, p) => s + (p.stats[k] || 0), 0);
   const items = [
     [sum('openEdges'), 'offene Kante (Loch)', 'offene Kanten (Löcher)'],
     [sum('badEdges'), 'non-manifold Kante', 'non-manifold Kanten'],
     [sum('flipped'), 'Kante an verdrehter Fläche', 'Kanten an verdrehten Flächen'],
-    [sum('degenerate'), 'Dreieck ohne Fläche', 'Dreiecke ohne Fläche'],
   ].filter(([n]) => n > 0).map(([n, one, many]) => `${n.toLocaleString(LOCALE)} ${t(n === 1 ? one : many)}`);
   if (list.some(p => p.stats.inverted)) items.push(t('Flächen zeigen nach innen'));
-  return items.length ? '⚠ ' + items.join(', ') : t('✓ geschlossen, keine Fehler');
+  const deg = note ? sum('degenerate') : 0;
+  return (items.length ? '⚠ ' + items.join(', ') : t('✓ geschlossen, keine Fehler')) +
+    (deg ? ` · ${deg.toLocaleString(LOCALE)} ${t(deg === 1 ? 'Dreieck ohne Fläche (harmlos)' : 'Dreiecke ohne Fläche (harmlos)')}` : '');
 }
 
 function setErrors(on) {
@@ -843,7 +868,7 @@ async function repairModel() {
   modelChanged();
   updateMeshBanner();
   toast(t('Repariert: {s}', { s: done.join(', ') || '–' }) + ' – ' +
-        (left ? t('noch übrig: {s}', { s: meshSummary(parts).slice(2) }) : t('keine Fehler mehr.')), 7000);
+        (left ? t('noch übrig: {s}', { s: meshSummary(parts, false).slice(2) }) : t('keine Fehler mehr.')), 7000);
 }
 
 /** Run repair.js in a Web Worker (repair-worker.js) so the screen stays
@@ -1565,7 +1590,7 @@ function updateMeshBanner() {
   const bad = content && parts.some(p => hasMeshErrors(p.stats));
   $('#meshBanner').classList.toggle('show', !!bad && !bannerHidden);
   if (!bad) return;
-  const s = meshSummary(parts).slice(2);
+  const s = meshSummary(parts, false).slice(2);
   $('#meshBannerText').textContent = repairTried ? t('Nicht automatisch reparierbar: {s}', { s }) : t('Mesh-Fehler: {s}', { s });
   $('#bannerRepair').style.display = repairTried ? 'none' : '';
 }
