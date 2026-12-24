@@ -23,6 +23,7 @@
  *   exportSTL()      – visible parts, current orientation, as binary STL Blob
  *   currentFile()    – { name, size } of the loaded file; for a 3MF also blob and multi (multi.js)
  *   closeSheets()
+ *   bedCopy(), clearColor() – bed and background of the viewer, for the G-code preview
  *   updateView()     – the open sheet changed its height: move the model into the free part of the screen
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
  *   overAngle()      – overhang angle of the viewer (degrees from vertical)

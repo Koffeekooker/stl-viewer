@@ -1,16 +1,21 @@
 // =====================================================================
-//  G-code preview for the sheet "Slicen" (Print Bridge only): one layer at a
-//  time, seen from above, line types in colour. The three layers below are
-//  drawn in grey, fainter the deeper they are, for orientation. Pinch or mouse wheel zooms, one finger pans,
-//  double tap fits the part again.
+//  G-code preview for the sheet "Slicen" (Print Bridge only), in 3D and turned, moved and zoomed
+//  like the model in the viewer.
 //
-//  Reads OrcaSlicer's G-code comments: ;LAYER_CHANGE, ;Z:, ;TYPE:.
-//  Extrusion = a move with positive E (relative E, M83, as Orca writes it
-//  for the Prusa printers). Arcs (G2/G3 with I/J) are split into short lines.
+//  The whole figure shows through, the chosen layer is drawn with its real lines on top:
+//    colours:   "Farbe" (filament of each head, only for G-code with several heads) or "Linientyp"
+//    "Nur Schicht": only the chosen layer is solid; "Aufbau": everything up to it, the rest shows through
+//
+//  Reads OrcaSlicer's G-code comments ;LAYER_CHANGE, ;Z:, ;TYPE: and tool changes (T0 …).
+//  Extrusion = a move with positive E. Arcs (G2/G3 with I/J) are split into short lines.
+//
+//  Big prints have more than a million lines. So nothing is built per line on the CPU: the lines are
+//  instances of one small box, the shader cuts them at the chosen height, and only the skin of the
+//  figure (outer walls, top faces, tower, supports) is drawn for the layers that show through.
 // =====================================================================
-
-// Opacity of the layers below the shown one (1, 2, 3 layers down)
-const BELOW = [0.45, 0.25, 0.12];
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { ICONS } from './icons.js';
 
 // Line type groups: label, colour. Orca's ;TYPE names map onto them.
 const GROUPS = [
@@ -22,30 +27,48 @@ const GROUPS = [
   ['Brim', '#3fbf74'],
   ['Sonstiges', '#8a8f98'],
 ];
-const TYPE_GROUP = {
-  'Outer wall': 0, 'Overhang wall': 0,
-  'Inner wall': 1,
-  'Sparse infill': 2,
-  'Internal solid infill': 3, 'Solid infill': 3, 'Top surface': 3, 'Bottom surface': 3,
-  'Bridge': 3, 'Internal Bridge': 3, 'Gap infill': 3, 'Ironing': 3,
-  'Support': 4, 'Support interface': 4, 'Support transition': 4,
-  'Brim': 5, 'Skirt': 5,
-};
 const OTHER = 6;
+// Part of the skin: WALL = both sides and the top of the line, FLAT = its top only, INNER = only if there is
+// room for it (closes small gaps on slopes), NONE = inside
+const NONE = 0, WALL = 1, FLAT = 2, INNER = 3;
+const TYPES = {
+  'Outer wall': [0, WALL], 'Overhang wall': [0, WALL],
+  'Inner wall': [1, INNER],
+  'Sparse infill': [2, NONE],
+  'Internal solid infill': [3, INNER], 'Solid infill': [3, INNER], 'Internal Bridge': [3, NONE],
+  'Top surface': [3, FLAT], 'Bottom surface': [3, FLAT], 'Bridge': [3, FLAT], 'Gap infill': [3, FLAT], 'Ironing': [3, NONE],
+  'Support': [4, WALL], 'Support transition': [4, WALL], 'Support interface': [4, FLAT],
+  'Brim': [5, FLAT], 'Skirt': [5, FLAT],
+  'Prime tower': [OTHER, WALL],
+};
+const SKIN_MAX = 450000;            // lines of the skin; above this only every 2nd, 3rd … layer of walls is drawn, but taller
+const INNER_MAX = 250000;
+const SMOOTH = 200000;              // above this the picture gets coarser while a finger moves it
+
+/** typed array that grows */
+class Buf {
+  constructor(Type, n) { this.a = new Type(n); this.n = 0; }
+  room(k) { if (this.n + k > this.a.length) { const b = new this.a.constructor(this.a.length * 2); b.set(this.a); this.a = b; } }
+  done() { return this.a.slice(0, this.n); }
+}
 
 /**
- * G-code (Uint8Array or text) -> { layers: [{ z, seg: Float32Array (x0,y0,x1,y1)…, grp: Uint8Array }], box }
+ * G-code (Uint8Array or text) -> { count, seg: Float32Array (x0,y0,x1,y1 per line), info: Uint8Array (group, tool, skin, 0 per line),
+ *   start: first line of each layer (+ end), z: top of each layer, box, tools: [used tool numbers], colours: [per tool] }
  * Only extrusions after the first ;LAYER_CHANGE (the purge line of the start G-code is left out).
  */
 export function parseGcode(bytes) {
   const text = typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes);      // text: from the server
-  const layers = [];
-  let seg = null, grp = null, cur = null;
-  let x = 0, y = 0, group = OTHER, relE = true, lastE = 0;
+  const seg = new Buf(Float32Array, 1 << 20), info = new Buf(Uint8Array, 1 << 20), start = [], z = [];
+  let x = 0, y = 0, group = OTHER, skin = NONE, tool = 0, relE = true, lastE = 0;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const finish = () => { if (cur) { cur.seg = Float32Array.from(seg); cur.grp = Uint8Array.from(grp); } };
   const add = (x0, y0, x1, y1) => {
-    seg.push(x0, y0, x1, y1); grp.push(group);
+    seg.room(4); info.room(4);
+    const s = seg.a, i = seg.n;
+    s[i] = x0; s[i + 1] = y0; s[i + 2] = x1; s[i + 3] = y1;
+    seg.n += 4;
+    info.a[info.n] = group; info.a[info.n + 1] = tool; info.a[info.n + 2] = skin;
+    info.n += 4;
     if (group !== OTHER) {
       if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;
       if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
@@ -57,15 +80,10 @@ export function parseGcode(bytes) {
     if (j < 0) j = n;
     const c = text.charCodeAt(i);
     if (c === 59) {                                             // ';' comment line
-      if (text.startsWith(';LAYER_CHANGE', i)) {
-        finish();
-        cur = { z: 0 }; seg = []; grp = [];
-        layers.push(cur);
-      } else if (text.startsWith(';Z:', i)) {
-        if (cur) cur.z = parseFloat(text.slice(i + 3, j));
-      } else if (text.startsWith(';TYPE:', i)) {
-        group = TYPE_GROUP[text.slice(i + 6, j).trim()] ?? OTHER;
-      }
+      if (text.startsWith(';LAYER_CHANGE', i)) { start.push(seg.n / 4); z.push(z.length ? z[z.length - 1] : 0); }
+      else if (text.startsWith(';Z:', i)) { if (z.length) z[z.length - 1] = parseFloat(text.slice(i + 3, j)); }
+      else if (text.startsWith(';TYPE:', i)) [group, skin] = TYPES[text.slice(i + 6, j).trim()] || [OTHER, NONE];
+      else if (text.startsWith('; CONFIG_BLOCK_START', i)) break;
     } else if (c === 71) {                                      // 'G'
       let line = text.slice(i, j);
       const k = line.indexOf(';');
@@ -85,7 +103,7 @@ export function parseGcode(bytes) {
         }
         let de = 0;
         if (e !== null) { de = relE ? e : e - lastE; lastE = relE ? lastE : e; }
-        if (cur && de > 0) {
+        if (start.length && de > 0) {
           if (code <= 1) {
             if (nx !== x || ny !== y) add(x, y, nx, ny);
           } else {                                              // arc around (x+I, y+J)
@@ -110,227 +128,321 @@ export function parseGcode(bytes) {
     } else if (c === 77) {                                      // 'M'
       if (text.startsWith('M83', i)) relE = true;
       else if (text.startsWith('M82', i)) relE = false;
+    } else if (c === 84) {                                      // 'T': tool change
+      const t = parseInt(text.slice(i + 1, i + 4), 10);
+      if (t >= 0 && t < 16) tool = t;
     }
     i = j + 1;
   }
-  finish();
-  // no empty layers at the end
-  while (layers.length && layers[layers.length - 1].seg.length === 0) layers.pop();
+  const count = seg.n / 4;
+  while (start.length && start[start.length - 1] === count) { start.pop(); z.pop(); }      // no empty layers at the end
+  start.push(count);
   const box = isFinite(minX) ? { minX, minY, maxX, maxY } : { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-  return { layers, box };
+  const out = { count, seg: seg.done(), info: info.done(), start, z, box, colours: [] };
+  out.tools = [...out.info.reduce((s, v, i) => (i % 4 === 1 ? s.add(v) : s), new Set())].sort((a, b) => a - b);
+  const col = text.slice(-400000).match(/^; filament_colour = (.*)$/m);
+  if (col) out.colours = col[1].split(';').map(c => (/^#[0-9a-f]{6}/i.test(c.trim()) ? c.trim().slice(0, 7) : '#cccccc'));
+  return out;
 }
+
+/** The skin of the figure as instance data: { seg, z: (bottom, top per line), info, count } */
+export function skinOf(d) {
+  let walls = 0, flats = 0, inner = 0;
+  for (let i = 2; i < d.info.length; i += 4) { const k = d.info[i]; if (k === WALL) walls++; else if (k === FLAT) flats++; else if (k === INNER) inner++; }
+  const withInner = walls + flats + inner <= INNER_MAX;
+  const step = Math.max(1, Math.ceil(walls / Math.max(SKIN_MAX - flats, SKIN_MAX / 3)));
+  const max = walls + flats + (withInner ? inner : 0);
+  const seg = new Float32Array(max * 4), z = new Float32Array(max * 2), info = new Uint8Array(max * 4);
+  let n = 0;
+  const layers = d.z.length;
+  for (let l = 0; l < layers; l++) {
+    const lo = l ? d.z[l - 1] : 0, hi = d.z[l], tall = d.z[Math.min(layers - 1, l + step - 1)];
+    for (let i = d.start[l]; i < d.start[l + 1]; i++) {
+      const k = d.info[i * 4 + 2];
+      if (k === NONE || (k === INNER && !withInner) || (k === WALL && l % step)) continue;
+      seg.set(d.seg.subarray(i * 4, i * 4 + 4), n * 4);
+      info.set(d.info.subarray(i * 4, i * 4 + 4), n * 4);
+      z[n * 2] = Math.min(lo, hi); z[n * 2 + 1] = k === WALL ? tall : hi;
+      n++;
+    }
+  }
+  return { seg: seg.subarray(0, n * 4), z: z.subarray(0, n * 2), info: info.subarray(0, n * 4), count: n, step };
+}
+
+// ---------- drawing ----------
+// One line = a box without ends and bottom: position = (along 0/1, side -1/+1, bottom/top 0/1), face 0 = side, 1 = top
+const BOX = (() => {
+  const p = [], f = [];
+  const quad = (a, b, c, d, face) => { for (const v of [a, b, c, a, c, d]) { p.push(...v); f.push(face); } };
+  quad([0, 1, 0], [1, 1, 0], [1, 1, 1], [0, 1, 1], 0);
+  quad([0, -1, 0], [1, -1, 0], [1, -1, 1], [0, -1, 1], 0);
+  quad([0, 1, 1], [1, 1, 1], [1, -1, 1], [0, -1, 1], 1);
+  return { p: new THREE.Float32BufferAttribute(p, 3), f: new THREE.Float32BufferAttribute(f, 1) };
+})();
+const VERT = `
+  attribute float face; attribute vec4 seg; attribute vec2 zz; attribute vec4 info;
+  uniform vec4 pal[16]; uniform float byTool, from, to, width, layerZ;
+  varying vec3 vCol;
+  invariant gl_Position;
+  void main() {
+    vec4 c = pal[int(byTool > 0.5 ? info.y : info.x)];
+    float lo = max(zz.x, from), hi = min(zz.y, to);
+    bool flat_ = info.z > 1.5;                       // tops only
+    if (layerZ >= 0.0) { hi = layerZ; lo = hi - 1.0; flat_ = true; }
+    vec2 d = seg.zw - seg.xy; float len = max(length(d), 1e-5); d /= len;
+    vec2 n = vec2(d.y, -d.x);
+    // a side stands on the middle of the line (no gaps between layers), the top covers its width
+    float w = face > 0.5 ? width : 0.0, ext = layerZ >= 0.0 ? width * 0.7 : 0.0;
+    vec2 p = mix(seg.xy - d * ext, seg.zw + d * ext, position.x) + n * position.y * w;
+    bool off = c.a < 0.5 || hi <= lo + 1e-4 || (flat_ && (face < 0.5 || zz.y > to + 1e-4) && !(layerZ >= 0.0 && face > 0.5));
+    vec3 nn = face > 0.5 ? vec3(0.0, 0.0, 1.0) : vec3(n * position.y, 0.0);
+    float s = 0.58 + 0.42 * (dot(nn, normalize(vec3(0.35, -0.7, 0.62))) * 0.5 + 0.5);
+    vCol = c.rgb * s;
+    gl_Position = off ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * modelViewMatrix * vec4(p, mix(lo, hi, position.z), 1.0);
+  }`;
+const FRAG = `
+  uniform float alpha; varying vec3 vCol;
+  void main() { gl_FragColor = vec4(vCol, alpha); }`;
 
 const CSS = `
 #gcPrev { position: fixed; inset: 0; z-index: 20; background: var(--bg); display: none; flex-direction: column; }
 #gcPrev.show { display: flex; }
 #gcPrev header { display: flex; align-items: center; gap: 8px; padding: calc(var(--safe-t, 0px) + 10px) 12px 8px; }
 #gcPrev header b { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#gcPrev canvas { flex: 1; min-height: 0; width: 100%; touch-action: none; display: block; }
-#gcPrev .ctl { padding: 8px 12px calc(var(--safe-b, 0px) + 12px); background: var(--panel); border-top: 1px solid var(--line); }
-#gcPrev .ctl .row { margin-bottom: 6px; flex-wrap: nowrap; }
+#gcPrev header .ic svg { width: 19px; height: 19px; }
+#gcPrev #gcView { flex: 1; min-height: 0; position: relative; }
+#gcPrev canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; display: block; }
+#gcPrev .ctl { padding: 12px 14px calc(var(--safe-b, 0px) + 12px); background: var(--panel); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; }
+#gcPrev .ctl .row { margin-bottom: 8px; flex-wrap: nowrap; }
+#gcPrev .ctl .seg { flex: 1 1 0; min-width: 0; }
 #gcPrev .lay { font: 600 13px ui-monospace, Menlo, monospace; white-space: nowrap; min-width: 0; flex: 1; text-align: center; }
 #gcPrev .legend { display: flex; flex-wrap: wrap; gap: 6px; }
 #gcPrev .legend button { border: 1px solid var(--line); background: var(--panel2); color: var(--text); border-radius: 999px;
   padding: 4px 10px; font-size: 12.5px; display: flex; align-items: center; gap: 6px; }
 #gcPrev .legend button.off { opacity: .4; }
-#gcPrev .legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+#gcPrev .legend i { width: 11px; height: 11px; border-radius: 50%; display: inline-block; box-shadow: 0 0 0 1px #0003; }
 `;
 
 /**
  * The preview overlay (created on first use).
- * ctx: $, t, fmt. Returns { show(parsed, title, bed) } with bed = { x, y } in mm (or null).
+ * ctx: $, t, fmt, bedCopy() – the bed as shown in the viewer, clearColor() – background of the viewer.
+ * Returns { show(parsed, title, heads) }; heads = [{ head, label, colour }] for the legend, if there are several.
  */
 export function initGcodePreview(ctx) {
   const { t, fmt } = ctx;
+  const $id = id => document.getElementById(id);
   document.head.insertAdjacentHTML('beforeend', `<style>${CSS}</style>`);
   document.body.insertAdjacentHTML('beforeend', `
   <div id="gcPrev">
-    <header><b id="gcTitle">Vorschau</b><button class="chip" id="gcClose">✕</button></header>
-    <canvas id="gcCanvas"></canvas>
+    <header><b id="gcTitle">Vorschau</b><button class="chip" id="gcFit" type="button" aria-label="Einpassen"><span class="ic">${ICONS.fit}</span></button><button class="chip" id="gcClose" type="button" aria-label="Schließen">✕</button></header>
+    <div id="gcView"></div>
     <div class="ctl">
-      <div class="row"><button class="chip" id="gcDown">◀</button><span class="lay" id="gcLayer"></span><button class="chip" id="gcUp">▶</button></div>
+      <div class="row"><div class="seg" id="gcColourSeg"><button class="chip" type="button" data-gccol="1">Farbe</button><button class="chip" type="button" data-gccol="0">Linientyp</button></div>
+        <div class="seg"><button class="chip" type="button" data-gcbuild="0">Nur Schicht</button><button class="chip" type="button" data-gcbuild="1">Aufbau</button></div></div>
+      <div class="row"><button class="chip" id="gcDown" type="button">◀</button><span class="lay" id="gcLayer"></span><button class="chip" id="gcUp" type="button">▶</button></div>
       <div class="row"><input type="range" id="gcRange" min="1" max="1" value="1"></div>
       <div class="legend" id="gcLegend"></div>
     </div>
   </div>`);
-  const root = document.getElementById('gcPrev');
-  const canvas = document.getElementById('gcCanvas');
-  const range = document.getElementById('gcRange');
-  const g2d = canvas.getContext('2d');
-  let data = null, layer = 0;
-  const hidden = new Set();
-  const view = { s: 1, tx: 0, ty: 0 };          // screen = (x*s + tx, -y*s + ty) in CSS pixels
+  const root = $id('gcPrev'), view = $id('gcView'), range = $id('gcRange');
+  let data = null, skin = null, heads = [], layer = 0, byTool = false, build = false;
+  const hidden = { tool: new Set(), type: new Set() };
+  let gl = null;            // { renderer, scene, camera, controls, meshes … }, only while the preview is open
 
-  // The printer's bed and its coordinate system at the origin (front left), as in Orca: X red,
-  // Y green, Z (pointing at the viewer) blue. The view starts on the whole bed, so the origin shows;
-  // a double tap switches between the bed and the part.
-  let bed = null, fitBed = true;
-  const AXIS = { X: '#e53935', Y: '#43a047', Z: '#1e88e5' };
+  const colours = tools => Array.from({ length: 16 }, (_, i) => {
+    const c = new THREE.Color(tools ? data.colours[i] || '#cccccc' : (GROUPS[i] || GROUPS[OTHER])[1]).convertLinearToSRGB();
+    return new THREE.Vector4(c.r, c.g, c.b, hidden[tools ? 'tool' : 'type'].has(i) ? 0 : 1);
+  });
+  const plain = (r, g, b, like) => like.map(v => new THREE.Vector4(r, g, b, v.w));
 
-  function fit() {
-    const { minX, minY, maxX, maxY } = bed && fitBed ? { minX: 0, minY: 0, maxX: bed.x, maxY: bed.y } : data.box;
-    const w = canvas.clientWidth, h = canvas.clientHeight, pad = 24;
-    view.s = Math.min((w - 2 * pad) / Math.max(maxX - minX, 1), (h - 2 * pad) / Math.max(maxY - minY, 1));
-    view.tx = w / 2 - (minX + maxX) / 2 * view.s;
-    view.ty = h / 2 + (minY + maxY) / 2 * view.s;
+  function material(opts = {}) {
+    return new THREE.ShaderMaterial({
+      vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide, ...opts,
+      uniforms: { pal: { value: colours(false) }, byTool: { value: 0 }, from: { value: -1 }, to: { value: 1e6 },
+        width: { value: 0.27 }, layerZ: { value: -1 }, alpha: { value: 1 } },
+    });
+  }
+  function geometry(seg, z, info, count) {
+    const g = new THREE.InstancedBufferGeometry();
+    g.setAttribute('position', BOX.p.clone());     // own copies: dispose() of one geometry deletes its buffers
+    g.setAttribute('face', BOX.f.clone());
+    g.setAttribute('seg', new THREE.InstancedBufferAttribute(seg, 4));
+    g.setAttribute('zz', z ? new THREE.InstancedBufferAttribute(z, 2) : new THREE.InstancedBufferAttribute(new Float32Array(count * 2), 2));
+    g.setAttribute('info', new THREE.InstancedBufferAttribute(info, 4));
+    g.instanceCount = count;
+    return g;
   }
 
+  function open3d() {
+    const canvas = document.createElement('canvas');
+    canvas.id = 'gcCanvas';
+    view.replaceChildren(canvas);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    renderer.setClearColor(ctx.clearColor());
+    const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40, 1, 0.1, 10000);
+    camera.up.set(0, 0, 1);
+    scene.add(ctx.bedCopy());
+    // the same handling as in the viewer
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = false;
+    controls.screenSpacePanning = true;
+    controls.zoomToCursor = true;
+    controls.addEventListener('change', draw);
+    if (skin.count > SMOOTH) {
+      controls.addEventListener('start', () => { sharp(false); });
+      controls.addEventListener('end', () => { sharp(true); draw(); });
+    }
+    const g = geometry(skin.seg, skin.z, skin.info, skin.count);
+    const mesh = (mat, order, geo = g) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = order; scene.add(m); return m; };
+    gl = {
+      renderer, scene, camera, controls, geo: g,
+      solid: mesh(material(), 1),
+      // all of these count as transparent for three.js, so that renderOrder alone decides
+      rim: mesh(material({ transparent: true, depthTest: false }), 6), lines: mesh(material({ transparent: true, depthTest: false }), 7),
+      // skin that shows through: first only its depth, then the nearest surface once – so it is evenly transparent
+      pre: mesh(material({ transparent: true, colorWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 8 }), 4),
+      ghost: mesh(material({ transparent: true, depthWrite: false }), 5),
+    };
+    gl.ghost.material.uniforms.alpha.value = 0.3;
+  }
+  function close3d() {
+    if (!gl) return;
+    gl.controls.dispose();
+    for (const k of ['solid', 'rim', 'lines', 'pre', 'ghost']) gl[k].material.dispose();
+    gl.geo.dispose(); gl.lines.geometry.dispose();
+    gl.renderer.dispose();
+    gl.renderer.forceContextLoss();       // gives the memory back at once
+    gl = null;
+    view.replaceChildren();
+  }
+
+  function sharp(on) {
+    gl.renderer.setPixelRatio(on ? Math.min(window.devicePixelRatio || 1, 2) : 1);
+    gl.renderer.setSize(view.clientWidth, view.clientHeight, false);
+  }
   function resize() {
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(canvas.clientWidth * dpr);
-    canvas.height = Math.round(canvas.clientHeight * dpr);
-  }
-
-  function strokeLayer(L, color, width, alpha, onlyGroup) {
-    const { seg, grp } = L;
-    g2d.globalAlpha = alpha;
-    g2d.strokeStyle = color;
-    g2d.lineWidth = width;
-    g2d.beginPath();
-    let px = NaN, py = NaN;
-    for (let k = 0, q = 0; k < seg.length; k += 4, q++) {
-      const gq = grp[q];
-      if (onlyGroup >= 0 ? gq !== onlyGroup : hidden.has(gq)) continue;
-      const x0 = seg[k] * view.s + view.tx, y0 = -seg[k + 1] * view.s + view.ty;
-      const x1 = seg[k + 2] * view.s + view.tx, y1 = -seg[k + 3] * view.s + view.ty;
-      if (x0 !== px || y0 !== py) g2d.moveTo(x0, y0);
-      g2d.lineTo(x1, y1);
-      px = x1; py = y1;
-    }
-    g2d.stroke();
-  }
-
-  function draw() {
-    if (!data) return;
-    const dpr = window.devicePixelRatio || 1;
-    g2d.setTransform(dpr, 0, 0, dpr, 0, 0);
-    g2d.clearRect(0, 0, canvas.width, canvas.height);
-    g2d.lineCap = 'round'; g2d.lineJoin = 'round';
-    const width = Math.max(1, 0.42 * view.s);
-    // the three layers below in grey, the deeper the fainter (drawn deepest first)
-    for (let d = BELOW.length; d >= 1; d--) {
-      const below = data.layers[layer - d];
-      if (below) strokeLayer(below, '#8a8a8a', width, BELOW[d - 1], -1);
-    }
-    const L = data.layers[layer];
-    for (let gq = 0; gq < GROUPS.length; gq++) if (!hidden.has(gq)) strokeLayer(L, GROUPS[gq][1], width, 1, gq);
-    g2d.globalAlpha = 1;
-    drawBed();
-    document.getElementById('gcLayer').textContent =
-      t('Schicht {n} / {m} · Z {z} mm', { n: layer + 1, m: data.layers.length, z: fmt(L.z, 2) });
-  }
-
-  function drawBed() {
-    if (!bed) return;
-    const ox = view.tx, oy = view.ty;                           // screen position of the origin
-    g2d.save();
-    g2d.strokeStyle = '#8a8f98'; g2d.globalAlpha = 0.5; g2d.lineWidth = 1; g2d.setLineDash([4, 4]);
-    g2d.strokeRect(ox, oy - bed.y * view.s, bed.x * view.s, bed.y * view.s);
-    g2d.restore();
-    const len = Math.max(28, Math.round(Math.min(bed.x, bed.y) * 0.14 / 5) * 5 * view.s);   // about 14 % of the bed, at least 28 px
-    g2d.save();
-    g2d.lineWidth = 2.5; g2d.lineCap = 'round';
-    g2d.font = 'bold 13px system-ui, sans-serif'; g2d.textAlign = 'center'; g2d.textBaseline = 'middle';
-    for (const [name, dx, dy] of [['X', 1, 0], ['Y', 0, -1]]) {
-      g2d.strokeStyle = g2d.fillStyle = AXIS[name];
-      g2d.beginPath(); g2d.moveTo(ox, oy); g2d.lineTo(ox + dx * len, oy + dy * len); g2d.stroke();
-      g2d.fillText(name, ox + dx * (len + 11), oy + dy * (len + 11));
-    }
-    // Z points out of the screen: a circle with a dot, diagonally next to the origin
-    const zx = ox - 14, zy = oy + 14;
-    g2d.strokeStyle = g2d.fillStyle = AXIS.Z;
-    g2d.beginPath(); g2d.arc(zx, zy, 6, 0, 2 * Math.PI); g2d.stroke();
-    g2d.beginPath(); g2d.arc(zx, zy, 2, 0, 2 * Math.PI); g2d.fill();
-    g2d.fillText('Z', zx - 13, zy + 4);
-    g2d.restore();
-  }
-
-  function setLayer(i) {
-    layer = Math.max(0, Math.min(data.layers.length - 1, i));
-    range.value = layer + 1;
+    if (!gl) return;
+    gl.camera.aspect = view.clientWidth / Math.max(1, view.clientHeight);
+    gl.camera.updateProjectionMatrix();
+    sharp(true);
     draw();
+  }
+  function fit() {
+    const b = data.box, h = data.z[data.z.length - 1] || 1;
+    const c = new THREE.Vector3((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2, h / 2);
+    const r = Math.max(1, Math.hypot(b.maxX - b.minX, b.maxY - b.minY, h) / 2);
+    const v = THREE.MathUtils.degToRad(gl.camera.fov) / 2, a = Math.min(v, Math.atan(Math.tan(v) * gl.camera.aspect));
+    const dist = r / Math.sin(a) * 0.9;
+    gl.controls.target.copy(c);
+    gl.camera.position.copy(c).add(new THREE.Vector3(1, -1.6, 1.05).normalize().multiplyScalar(dist));
+    gl.camera.near = dist / 200; gl.camera.far = dist * 50;
+    gl.camera.updateProjectionMatrix();
+    gl.controls.update();
+    draw();
+  }
+
+  let pending = false;
+  function draw() {
+    if (pending || !gl) return;
+    pending = true;
+    requestAnimationFrame(render);
+  }
+  function render() {
+    pending = false;
+    if (!gl) return;
+    // lines at least about 1.5 pixels wide, with a rim, so that white lines on a white figure can be seen
+    const px = 2 * Math.tan(THREE.MathUtils.degToRad(gl.camera.fov) / 2) * gl.camera.position.distanceTo(gl.controls.target) / Math.max(1, view.clientHeight);
+    const w = Math.max(0.2, 0.75 * px);
+    gl.lines.material.uniforms.width.value = w;
+    gl.rim.material.uniforms.width.value = w + Math.min(0.9 * px, 0.5);
+    gl.renderer.render(gl.scene, gl.camera);
+  }
+
+  /** colours, mode and chosen layer -> uniforms and the lines of that layer */
+  function update() {
+    const z = data.z[layer], pal = colours(byTool), dark = document.documentElement.dataset.theme !== 'light';
+    const s = data.start[layer], e = data.start[layer + 1];
+    gl.lines.geometry !== gl.geo && gl.lines.geometry.dispose();
+    gl.lines.geometry = gl.rim.geometry = geometry(data.seg.subarray(s * 4, e * 4), null, data.info.subarray(s * 4, e * 4), e - s);
+    for (const [m, p] of [[gl.solid, pal], [gl.lines, pal], [gl.rim, dark ? plain(0.62, 0.66, 0.72, pal) : plain(0.22, 0.2, 0.17, pal)],
+      [gl.pre, pal], [gl.ghost, pal]]) {
+      m.material.uniforms.pal.value = p;
+      m.material.uniforms.byTool.value = byTool ? 1 : 0;
+    }
+    // line types: the figure in one grey, and complete even if a type is switched off
+    if (!byTool) for (const m of [gl.pre, gl.ghost]) m.material.uniforms.pal.value = Array(16).fill(dark ? new THREE.Vector4(0.62, 0.66, 0.72, 1) : new THREE.Vector4(0.5, 0.49, 0.46, 1));
+    gl.solid.visible = build;
+    gl.solid.material.uniforms.to.value = z;
+    for (const m of [gl.pre, gl.ghost]) m.material.uniforms.from.value = build ? z : -1;
+    for (const [m, order] of [[gl.rim, 2], [gl.lines, 3]]) {      // "Aufbau": on top of the solid part, behind the rest
+      m.material.uniforms.layerZ.value = z + (build ? 0.02 * (order - 1) : 0);
+      m.material.depthTest = m.material.depthWrite = build;
+      m.renderOrder = build ? order : order + 4;
+    }
+    $id('gcLayer').textContent = t('Schicht {n} / {m} · Z {z} mm', { n: layer + 1, m: data.z.length, z: fmt(z, 2) });
+    draw();
+  }
+  function setLayer(i) {
+    layer = Math.max(0, Math.min(data.z.length - 1, i));
+    range.value = layer + 1;
+    update();
   }
 
   function legend() {
-    const used = new Set();
-    for (const L of data.layers) for (const gq of L.grp) used.add(gq);
-    const el = document.getElementById('gcLegend');
-    el.innerHTML = GROUPS.map(([name, col], gq) => used.has(gq)
-      ? `<button data-g="${gq}" class="${hidden.has(gq) ? 'off' : ''}"><i style="background:${col}"></i>${t(name)}</button>` : '').join('');
-    el.querySelectorAll('button').forEach(b => (b.onclick = () => {
-      const gq = +b.dataset.g;
-      hidden.has(gq) ? hidden.delete(gq) : hidden.add(gq);
-      b.classList.toggle('off', hidden.has(gq));
-      draw();
+    const el = $id('gcLegend');
+    let items;
+    if (byTool) items = data.tools.map(i => [i, `${i + 1} ${heads.filter(h => h.head === i + 1).map(h => h.label).join(', ')}`.trim(), data.colours[i] || '#cccccc']);
+    else {
+      const used = new Set();
+      for (let i = 0; i < data.info.length; i += 4) used.add(data.info[i]);
+      items = GROUPS.map(([name, col], i) => [i, t(name), col]).filter(([i]) => used.has(i));
+    }
+    const off = hidden[byTool ? 'tool' : 'type'];
+    el.replaceChildren(...items.map(([i, name, col]) => {
+      const b = document.createElement('button'), dot = document.createElement('i');
+      b.type = 'button'; b.dataset.g = i; b.classList.toggle('off', off.has(i));
+      dot.style.background = col;
+      b.append(dot, name);
+      b.onclick = () => { off.has(i) ? off.delete(i) : off.add(i); b.classList.toggle('off', off.has(i)); update(); };
+      return b;
     }));
+  }
+  function modes() {
+    root.querySelectorAll('[data-gccol]').forEach(b => b.classList.toggle('on', (b.dataset.gccol === '1') === byTool));
+    root.querySelectorAll('[data-gcbuild]').forEach(b => b.classList.toggle('on', (b.dataset.gcbuild === '1') === build));
   }
 
   // ---------- controls ----------
+  root.querySelectorAll('[data-gccol]').forEach(b => { b.onclick = () => { byTool = b.dataset.gccol === '1'; modes(); legend(); update(); resize(); }; });
+  root.querySelectorAll('[data-gcbuild]').forEach(b => { b.onclick = () => { build = b.dataset.gcbuild === '1'; modes(); update(); }; });
   range.oninput = () => setLayer(+range.value - 1);
-  document.getElementById('gcDown').onclick = () => setLayer(layer - 1);
-  document.getElementById('gcUp').onclick = () => setLayer(layer + 1);
-  document.getElementById('gcClose').onclick = () => { root.classList.remove('show'); data = null; };
-  window.addEventListener('resize', () => { if (data) { resize(); fit(); draw(); } });
+  $id('gcDown').onclick = () => setLayer(layer - 1);
+  $id('gcUp').onclick = () => setLayer(layer + 1);
+  $id('gcFit').onclick = fit;
+  $id('gcClose').onclick = () => { root.classList.remove('show'); close3d(); data = skin = null; };
+  window.addEventListener('resize', resize);
 
-  // zoom around a point (CSS pixels)
-  const zoomAt = (px, py, f) => {
-    view.tx = px - (px - view.tx) * f; view.ty = py - (py - view.ty) * f; view.s *= f;
-  };
-  canvas.addEventListener('wheel', e => {
-    e.preventDefault();
-    const r = canvas.getBoundingClientRect();
-    zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015));
-    draw();
-  }, { passive: false });
-  const ptrs = new Map();
-  let lastTap = 0, pinch = null;
-  canvas.addEventListener('pointerdown', e => {
-    canvas.setPointerCapture(e.pointerId);
-    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (ptrs.size === 1) {
-      const now = Date.now();
-      if (now - lastTap < 300) { fitBed = !fitBed; fit(); draw(); }
-      lastTap = now;
-    }
-    pinch = null;
-  });
-  canvas.addEventListener('pointermove', e => {
-    const p = ptrs.get(e.pointerId);
-    if (!p) return;
-    const r = canvas.getBoundingClientRect();
-    if (ptrs.size === 1) {
-      view.tx += e.clientX - p.x; view.ty += e.clientY - p.y;
-    } else if (ptrs.size === 2) {
-      const [a, b] = [...ptrs.values()];
-      const before = Math.hypot(a.x - b.x, a.y - b.y);
-      p.x = e.clientX; p.y = e.clientY;
-      const after = Math.hypot(a.x - b.x, a.y - b.y);
-      const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
-      if (pinch) { view.tx += mx - pinch.x; view.ty += my - pinch.y; }
-      if (before > 0) zoomAt(mx, my, after / before);
-      pinch = { x: mx, y: my };
-      draw();
-      return;
-    }
-    p.x = e.clientX; p.y = e.clientY;
-    draw();
-  });
-  const up = e => { ptrs.delete(e.pointerId); pinch = null; };
-  canvas.addEventListener('pointerup', up);
-  canvas.addEventListener('pointercancel', up);
-
+  root.preview = { render, get gl() { return gl; }, get skin() { return skin; } };       // for the app test
   return {
-    /** parsed = parseGcode(...); starts at the first layer */
-    show(parsed, title, bedSize = null) {
-      data = parsed;
-      bed = bedSize && bedSize.x && bedSize.y ? { x: bedSize.x, y: bedSize.y } : null;
-      fitBed = true;
-      document.getElementById('gcTitle').textContent = title;
+    /** parsed = parseGcode(...); starts in the middle, where the inside of the figure shows */
+    show(parsed, title, headLabels = []) {
+      if (!parsed.z.length) return;
+      close3d();
+      data = parsed; heads = headLabels;
+      skin = parsed.skin ||= skinOf(parsed);
+      for (const h of headLabels) if (h.colour) parsed.colours[h.head - 1] = h.colour;      // the real ones, see distinct_colours() of the server
+      hidden.tool.clear(); hidden.type.clear();
+      const many = data.tools.length > 1;
+      byTool = many;
+      $id('gcColourSeg').style.display = many ? '' : 'none';
+      $id('gcTitle').textContent = title;
       root.classList.add('show');
-      if (!data.layers.length) return;
-      range.max = data.layers.length;
-      resize(); fit(); legend();
-      setLayer(0);
+      range.max = data.z.length;
+      open3d();
+      modes(); legend();
+      setLayer(Math.floor(data.z.length / 2));
+      resize();
+      fit();
     },
   };
 }

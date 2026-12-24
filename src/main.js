@@ -1495,6 +1495,8 @@ if (__PRINT__) {
     visibleParts,
     partCount: () => parts.length,
     updateView: updateViewOffset,
+    bedCopy: () => bedGroup.clone(),
+    clearColor: () => sceneColors.clear,
     setPartColors: list => { if (String(list) !== String(headColors)) { headColors = list; assignPartColors(); } },
     exportSTL: exportVisibleSTL,
     currentFile: () => currentFile,

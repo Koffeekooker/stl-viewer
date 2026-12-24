@@ -110,6 +110,7 @@ const en = () => ({
   'Schicht {n} / {m} · Z {z} mm': 'Layer {n} / {m} · Z {z} mm',
   'Außenwand': 'Outer wall', 'Innenwand': 'Inner wall', 'Massiv': 'Solid', 'Sonstiges': 'Other',
   'Slicen …': 'Slicing …',
+  'Farbe': 'Color', 'Linientyp': 'Line type', 'Nur Schicht': 'Layer only', 'Aufbau': 'Build-up',
   ...Object.fromEntries(STAGES.map(([e, de]) => [de, e.replace(/:$/, '')])),
   'Profilwerte': 'Profile values', 'Profilwerte geladen': 'Profile values loaded', 'oben': 'top', 'unten': 'btm', 'fest': 'fixed',
   'Bett von Hand – im Profil {f} / {o} °C.': 'Bed set by hand – profile: {f} / {o} °C.',
@@ -934,7 +935,8 @@ export function initLocalSlicer(ctx, mac, printers) {
       try { result.parsed = parseGcode(result.gcode); } finally { busy.hide(); }
     }
     preview ||= initGcodePreview(ctx);
-    preview.show(result.parsed, fileName(), bedOf());
+    ctx.setPrinterBed(bedOf());           // the preview shows the viewer's bed
+    preview.show(result.parsed, fileName(), (result.rows || []).map(r => ({ head: r.head, label: r.label, colour: r.colour })));
   }
 
   // Printer-friendly file name, like the Mac service: name_0_20mm_STRUCTURAL.gcode
