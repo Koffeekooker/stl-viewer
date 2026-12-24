@@ -201,18 +201,11 @@ export const I18N = {
     'Zwei Punkte antippen (rastet an Ecken ein)': 'Tap two points (snaps to corners)',
 
     // --- printing (Print Bridge) ---
-    'Mit dem Orca-Server verbinden': 'Connect to the Orca server',
-    'Schlüssel aus config.toml': 'Key from config.toml',
     'Verbinden': 'Connect', 'Abbrechen': 'Cancel',
-    'Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.':
-      'install.sh shows address and key at the end. When away, switch on WireGuard first.',
-    '⚙ Verbindung': '⚙ Connection',
-    'Stützen': 'Supports', 'Profil': 'Profile', 'Aus': 'Off', 'Normal': 'Normal', 'Baum': 'Tree',
+    'Stützen': 'Supports', 'Profil': 'Profile', 'Aus': 'Off', 'Normal': 'Normal',
     'Brim': 'Brim', 'Auto': 'Auto', 'Außen': 'Outer', 'Infill': 'Infill', 'Wände': 'Walls',
-    'Slicen': 'Slice', 'Auf Drucker laden': 'Upload to printer', 'Laden & drucken': 'Upload & print',
+    'Slicen': 'Slice',
     'Wirklich drucken?': 'Really print?', 'G-Code': 'G-code',
-    'Gesliced wird das Modell genau so, wie es hier liegt (nur sichtbare Teile).':
-      'The model is sliced exactly as it lies here (visible parts only).',
     'Orca-Server nicht erreichbar – WLAN/VPN an? Zertifikat installiert?': 'Orca server not reachable – Wi-Fi/VPN on? Certificate installed?',
     'Verbindung fehlgeschlagen: {e}': 'Connection failed: {e}',
     'Mit dem Orca-Server verbunden': 'Connected to the Orca server',
@@ -221,7 +214,6 @@ export const I18N = {
     'Druck auf {p} gestartet': 'Print started on {p}',
     'Auf {p} geladen': 'Uploaded to {p}',
     'Senden fehlgeschlagen: {e}': 'Upload failed: {e}',
-    'Download fehlgeschlagen: {e}': 'Download failed: {e}',
   },
 };
 

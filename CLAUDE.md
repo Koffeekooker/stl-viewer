@@ -14,16 +14,17 @@ The owner does not want separate code bases. Therefore, for **every** change to 
 
 ## What the Print Bridge relies on
 
-- `src/print.js` calls `initLocalSlicer` from `src/slice-local.js`; both files and
-  `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
+- `src/print.js` calls `initLocalSlicer` (`src/slice-local.js`) and `initPrinters` (`src/printers.js`: printers,
+  status, print question); these files and `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
 - What `initPrint(ctx)` receives from `src/main.js` (list at the top of `src/print.js`): `$`, `$$`, `toast`,
   `fmt`, `escapeHtml`, `t`, `ask` (dialog with buttons; each button carries `data-id`), `busy` (`show`/`set`/`hide`), `content()`,
-  `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`,
+  `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`, `openSheet(sel)`, `updateActive()`,
   `restart()`, `restarted()` (very first start).
   Whoever changes any of these also adapts `print.js` and `slice-local.js`.
 - User interface: CSS variables (`--bg`, `--panel`, `--line`, `--accent` …) and the classes `.chip`,
   `.row`, `.lbl`, `.hint`, `.tabs`, `table.kv`, `select.wide`, `.big2`; `#busy .card` (cancel button),
-  `#toast`, `#fileInput`, `#bPrint`.
+  `#toast`, `#fileInput`, `#bPrint`, `#btnSettings`. The settings part (printers, Orca server) is inserted before `#appVersion`;
+  the printer chip goes into `#activeBar` (`updateActive()` calls `printApi.decorateActive(row)`).
 - `sw.js`: the lines `const PREFIX = …` and `const VERSION = PREFIX + '-vNN'` are replaced when
   publishing; old caches may only be deleted via `k.startsWith(PREFIX + '-')`,
   otherwise the slicer's offline storage (`printbridge.slicer-…`) disappears. The Print Bridge loads its

@@ -23,80 +23,99 @@
  *   closeSheets()
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
  *   overAngle()      – overhang angle of the viewer (degrees from vertical)
+ *   openSheet(sel)   – open a sheet (closes the others)
  *   restart()        – reload the app and open the current model again
  *   restarted()      – was this page load such a restart?
- * Returns { open, invalidate }.
+ *   updateActive()   – redraw the row of chips above the model (calls decorateActive)
+ * Returns { open, invalidate, newModel, decorateActive }.
  */
 import { ICONS } from './icons.js';
 import { storeKey } from './storage.js';
 import { LANG } from './i18n.js';
 import { initLocalSlicer } from './slice-local.js';
+import { initPrinters } from './printers.js';
 
 export function initPrint(ctx) {
-  const { $, toast, t } = ctx;
+  const { $, $$, toast, t } = ctx;
 
-  // ---------- UI: bar button + bottom sheet ----------
+  // ---------- UI: bar button, slice sheet, network part of the settings, server sheet ----------
   const btn = document.createElement('button');
   btn.id = 'bPrint';
   btn.disabled = true;
   btn.innerHTML = `<span class="ic">${ICONS.print}</span>Slicen`;
   $('#bar').appendChild(btn);
 
+  const INFO = '<button class="srvInfo" type="button" aria-label="Orca-Server einrichten">ⓘ</button>';
   document.body.insertAdjacentHTML('beforeend', `
-  <div class="sheet" id="sheetPrint">
-    <div id="printSetup" style="display:none">
-      <h3>Mit dem Orca-Server verbinden <button class="srvInfo" type="button" aria-label="Orca-Server einrichten">ⓘ</button> <span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span></h3>
-      <div class="row"><input class="txt" id="slUrl" placeholder="https://192.168.178.XX:8443" inputmode="url" autocomplete="off"></div>
-      <div class="row"><input class="txt" id="slToken" placeholder="Schlüssel aus config.toml" autocomplete="off"></div>
-      <div class="row"><button class="chip on" id="slConnect">Verbinden</button><button class="chip" id="slCancel">Abbrechen</button></div>
-      <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher WireGuard einschalten.</p>
-    </div>
-    <div id="printBody" style="display:none">
-      <h3 class="slHead"><span>Slicen</span><span class="macStat"><span class="macDot"></span><span class="macTxt"></span></span><button class="srvInfo" type="button" aria-label="Orca-Server einrichten">ⓘ</button><button class="chip" id="slSettings" style="padding:4px 10px;font-size:13px">⚙ Verbindung</button></h3>
-      <div id="printLocal"></div>
-    </div>
+  <div class="sheet" id="sheetPrint"><div id="printBody"><div id="printLocal"></div></div></div>
+  <div class="sheet" id="sheetServer">
+    <h3 class="nHead"><button class="nBack" type="button" data-back="#sheetSettings" aria-label="Zurück">‹</button>Orca-Server ${INFO}</h3>
+    <div class="ng"><span>Adresse</span><input class="txt" id="slUrl" placeholder="https://192.168.178.XX:8443" inputmode="url" autocomplete="off">
+      <span>Schlüssel</span><input class="txt" id="slToken" placeholder="Token aus config.toml" autocomplete="off"></div>
+    <div class="row nBtns"><button class="chip" id="slRemove">Entfernen</button><button class="chip on" id="slConnect">Verbinden</button></div>
+    <p class="hint">Adresse und Schlüssel zeigt install.sh am Ende an. Unterwegs vorher das VPN (z. B. WireGuard) einschalten.</p>
   </div>`);
+  $('#appVersion').insertAdjacentHTML('beforebegin', `
+    <div id="netSet">
+      <h3 class="nHead" style="margin-top:14px">Drucker<button class="nAdd" type="button" id="prAdd">+ Hinzufügen</button></h3>
+      <div id="prList"></div>
+      <h3 class="nHead" style="margin-top:14px">Orca-Server ${INFO}</h3>
+      <button class="nRow" type="button" id="srvRow"><span class="macStat"><span class="macDot"></span></span><span class="nMain"><span class="macStat"><span class="macTxt"></span></span><small id="srvAddr"></small></span><i>›</i></button>
+    </div>`);
 
-  // Status of the Mac service next to its configuration: green = connected, red = not reachable
-  // (service stopped, or phone outside the home network), grey = not configured (no address). Checked
-  // when the sheet opens and after every connection attempt, not in the background.
   document.head.insertAdjacentHTML('beforeend', `<style>
-    .macStat { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 400; color: var(--muted, #8a8f98); }
+    .macStat { display: inline-flex; align-items: center; gap: 6px; }
+    .macDot, .pDot { width: 9px; height: 9px; border-radius: 50%; background: #9a9fa8; display: inline-block; flex: none; }
+    .macStat[data-state=ok] .macDot, .pDot[data-s=idle] { background: #2fa866; }
+    .macStat[data-state=down] .macDot, .pDot[data-s=error] { background: #e5484d; }
+    .pDot[data-s=printing], .pDot[data-s=busy] { background: #2f7de1; }
+    .pDot[data-s=paused], .pDot[data-s=finished] { background: #e08a1e; }
+    .pBar { height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+    .pBar i { display: block; height: 100%; background: #2f7de1; }
     #lsIso { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px; font-size: 14px; }
     #lsIso p { margin: 6px 0 10px; }
-    .slHead { display: flex; align-items: center; gap: 8px; }
-    .slHead .macStat { margin-left: auto; line-height: 1.2; }
-    .slHead .chip { white-space: nowrap; flex: none; }
-    .srvInfo { background: none; border: 0; padding: 6px; margin: -6px -2px; font: 400 18px/1 system-ui, sans-serif; color: var(--muted, #8a8f98); cursor: pointer; flex: none; }
+    .srvInfo { background: none; border: 0; padding: 6px; margin: -6px -2px; font: 400 17px/1 system-ui, sans-serif; color: var(--muted); cursor: pointer; flex: none; }
     #dlgText .srvHelp { margin: 8px 0; padding-left: 20px; line-height: 1.6; }
     #dlgText a { color: var(--accent); }
-    .macDot { width: 10px; height: 10px; border-radius: 50%; background: #8a8f98; display: inline-block; flex: none; }
-    .macStat[data-state=ok] .macDot { background: #3fbf74; }
-    .macStat[data-state=down] .macDot { background: #e5484d; }
-    .macStat[data-state=check] .macDot { background: #8a8f98; opacity: .5; }
+    .nHead { display: flex; align-items: center; gap: 8px; }
+    .nBack, .nAdd { background: none; border: 0; font: inherit; color: var(--accent); padding: 6px; margin: -6px; cursor: pointer; }
+    .nBack { font-size: 22px; line-height: 1; } .nAdd { margin-left: auto; font-weight: 400; font-size: 14px; }
+    .nRow { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 2px; border: 0; border-top: 1px solid var(--line);
+      background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+    .nRow:disabled { cursor: default; color: inherit; }
+    .nRow > i { font-style: normal; color: var(--muted); } .nRow .nMain { flex: 1; min-width: 0; }
+    .nRow small { display: block; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nRow small:empty { display: none; } .nRow .pBar { margin-top: 6px; }
+    .ng { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 7px 10px; align-items: center; font-size: 14px; }
+    .ng > span { color: var(--muted); font-size: 13px; } .ng .txt, .ng select { padding: 8px 10px; width: 100%; min-width: 0; font-size: 15px; }
+    .nBtns { margin: 12px 0 0; flex-wrap: nowrap; } .nBtns .chip { flex: 1; }
+    .seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+    .seg .chip { flex: 1 1 0; min-width: 0; border: 0; border-left: 1px solid var(--line); border-radius: 0; background: none; padding: 8px 2px; font-size: 13px; white-space: nowrap; text-align: center; }
+    .seg .chip:first-child { border-left: 0; } .seg .chip.on { background: var(--accent); color: #fff; }
   </style>`);
+
+  // ---------- Orca server: address + key, state (green connected, red not reachable, grey not set up) ----------
+  // Checked when a sheet with network content opens, and with every status request.
+  const KEY = storeKey('slicer');
+  const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } };
+  const slicer = Object.assign({ url: '', token: '' }, load());
+  function save() { try { localStorage.setItem(KEY, JSON.stringify(slicer)); } catch { /* ignore */ } }
+  const configured = () => !!(slicer.url && slicer.token);
+  let info = null;           // /api/info
   let macState = 'check';
   function showMacState() {
-    const st = !(slicer.url && slicer.token) ? 'none' : macState;
+    const st = configured() ? macState : 'none';
     const text = { ok: 'Orca-Server verbunden', down: 'Orca-Server nicht erreichbar', none: 'Orca-Server nicht eingerichtet', check: 'Orca-Server wird geprüft …' }[st];
-    document.querySelectorAll('.macStat').forEach(el => {
+    $$('.macStat').forEach(el => {
       el.dataset.state = st;
-      el.title = t(text);
-      el.querySelector('.macTxt').textContent = t(text);
-      el.querySelector('.macDot').setAttribute('aria-label', t(text));
+      if (el.querySelector('.macTxt')) el.querySelector('.macTxt').textContent = t(text);
+      el.querySelector('.macDot')?.setAttribute('aria-label', t(text));
     });
+    $('#srvAddr').textContent = slicer.url.replace(/^https?:\/\//, '');
   }
   const setMacState = s => { macState = s; showMacState(); };
 
-  // ---------- state ----------
-  const KEY = storeKey('slicer');
-  const slicer = Object.assign({ url: '', token: '' }, load());
-  let info = null;           // /api/info
-
-  function load() { try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch { return {}; } }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify(slicer)); } catch { /* ignore */ } }
-
-  /** fetch() against the Mac with the secret token; throws readable errors */
+  /** fetch() against the server with the secret token; throws readable errors */
   async function api(path, options = {}) {
     let res;
     try {
@@ -114,11 +133,27 @@ export function initPrint(ctx) {
     }
     return res;
   }
+  const postJson = async (path, body) => (await api(path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();
 
-  function showSetup(on) {
-    $('#printSetup').style.display = on ? 'block' : 'none';
-    $('#printBody').style.display = on ? 'none' : 'block';
-    if (on) { $('#slUrl').value = slicer.url; $('#slToken').value = slicer.token; }
+  async function connect(quiet = false) {
+    if (macState !== 'ok') setMacState('check');
+    try {
+      info = await (await api('/api/info')).json();
+      panel.refreshPrinters();
+      printers.refresh();
+      return true;
+    } catch (e) {
+      if (!quiet) toast(t('Verbindung fehlgeschlagen: {e}', { e: e.message }));
+      return false;
+    }
+  }
+
+  function showSetup() {
+    $('#slUrl').value = slicer.url;
+    $('#slToken').value = slicer.token;
+    $('#slRemove').style.display = configured() ? '' : 'none';
+    if (!$('#sheetServer').classList.contains('open')) ctx.openSheet('#sheetServer');
   }
 
   // Bed in the 3D view: only redrawn when it really changes
@@ -127,57 +162,55 @@ export function initPrint(ctx) {
     const k = `${b.name}|${b.x}|${b.y}|${b.z}`;
     if (k !== shownBed) { shownBed = k; ctx.setPrinterBed(b); }
   }
-  const panel = initLocalSlicer({ ...ctx, setPrinterBed: showBed }, {
-    api, info: () => info, connect, showSetup, configured: () => !!(slicer.url && slicer.token),
-  });
-
-  async function connect(quiet = false) {
-    if (macState !== 'ok') setMacState('check');
-    try {
-      info = await (await api('/api/info')).json();
-      panel.refreshPrinters();
-      return true;
-    } catch (e) {
-      if (!quiet) toast(t('Verbindung fehlgeschlagen: {e}', { e: e.message }));
-      return false;
-    }
-  }
+  const server = {
+    api, postJson, info: () => info, connect, showSetup, configured, refreshState: showMacState,
+    /** what this server can do (servers before 1.3 have no "features") */
+    can: f => !!info?.features?.includes(f),
+  };
+  const printers = initPrinters(ctx, server, () => panel.refreshPrinters());
+  const panel = initLocalSlicer({ ...ctx, setPrinterBed: showBed }, server, printers);
 
   async function open() {
-    showSetup(false);
-    showMacState();
     await panel.open();
-    if (slicer.url && slicer.token) connect(true);       // every time the sheet opens: is the Mac there?
+    showMacState();
+    if (configured()) connect(true);       // every time the sheet opens: is the server there?
   }
 
   $('#slConnect').onclick = async () => {
     slicer.url = $('#slUrl').value.trim();
     if (slicer.url && !/^https?:\/\//.test(slicer.url)) slicer.url = 'https://' + slicer.url;
     slicer.token = $('#slToken').value.trim();
-    if (await connect()) { save(); showSetup(false); toast(t('Mit dem Orca-Server verbunden')); }
+    if (await connect()) { save(); ctx.openSheet('#sheetSettings'); toast(t('Mit dem Orca-Server verbunden')); }
   };
-  // Cancel always leads back to the settings – the phone can slice without the Mac.
-  $('#slCancel').onclick = () => open();
-  $('#slSettings').onclick = () => showSetup(true);
+  $('#slRemove').onclick = () => {
+    Object.assign(slicer, { url: '', token: '' });
+    info = null;
+    save(); showMacState(); printers.refresh(); panel.refreshPrinters();
+    ctx.openSheet('#sheetSettings');
+  };
+  $('#srvRow').onclick = showSetup;
+  $$('[data-back]').forEach(b => { b.onclick = () => ctx.openSheet(b.dataset.back); });
+  $('#btnSettings').addEventListener('click', () => { if (configured()) connect(true); });
 
   // ⓘ: how to set up the server. A phone has no hover, so this is a dialog instead of a tooltip.
   const HELP_URL = `https://github.com/Koffeekooker/print-bridge/blob/main/server/README${LANG === 'de' ? '.de' : ''}.md`;
   function showServerHelp() {
     ctx.ask(t('Orca-Server einrichten'), '', [{ id: 'close', label: t('Schließen'), main: true }]);
     const code = s => `<code>${s}</code>`;
-    $('#dlgText').innerHTML = `${t('Slict mit OrcaSlicer auf deinem Mac und sendet an deine Drucker.')}
+    $('#dlgText').innerHTML = `${t('Slict mit OrcaSlicer auf deinem Mac, zeigt den Status deiner Drucker und startet Drucke.')}
       <ol class="srvHelp">
         <li>${t('Am Mac {f} ausführen', { f: code('server/install.sh') })}</li>
-        <li>${t('Drucker in {f} eintragen', { f: code('config.toml') })}</li>
         <li>${t('Zertifikat am Handy installieren')}</li>
         <li>${t('Adresse und Schlüssel (Token) hier eingeben')}</li>
+        <li>${t('Drucker in den Einstellungen hinzufügen')}</li>
       </ol>
       ${t('Ohne Server geht „Hier slicen“ trotzdem.')}<br>
       <a href="${HELP_URL}" target="_blank" rel="noopener">${t('Ausführliche Anleitung')}</a>`;
   }
-  document.querySelectorAll('.srvInfo').forEach(b => { b.onclick = showServerHelp; });
+  $$('.srvInfo').forEach(b => { b.onclick = showServerHelp; });
 
   showMacState();
-  if (slicer.url && slicer.token) connect(true);   // fetch the Mac's printers quietly in the background
-  return { open, invalidate: () => panel.invalidate(), newModel: () => panel.newModel() };
+  printers.refresh();
+  if (configured()) connect(true);   // quietly in the background
+  return { open, invalidate: () => panel.invalidate(), newModel: () => panel.newModel(), decorateActive: row => printers.decorate(row) };
 }

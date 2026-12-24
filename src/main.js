@@ -1478,7 +1478,7 @@ if (__PRINT__) {
       location.reload();
     },
     restarted: () => !!reopen,
-    $, $$, toast, fmt, escapeHtml, closeSheets, t, busy, ask,
+    $, $$, toast, fmt, escapeHtml, closeSheets, openSheet, updateActive, t, busy, ask,
     content: () => content,
     visibleParts,
     exportSTL: exportVisibleSTL,
@@ -1580,6 +1580,7 @@ function updateActive() {
     b.onclick = off;
     bar.appendChild(b);
   }
+  if (__PRINT__) printApi?.decorateActive(bar);
 }
 
 // ---------------------------------------------------------------------

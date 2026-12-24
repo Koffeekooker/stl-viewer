@@ -16,7 +16,7 @@ recently opened files (stored offline) · Android “Share → STL Viewer”.
   **Slice** button – slice on the phone (Mini-Slicer) or on the Orca server (OrcaSlicer on your own Mac) and
   send straight to your own printers.
 
-All app source lives here. The print feature is in `src/print.js`, `src/slice-local.js` and
+All app source lives here. The print feature is in `src/print.js`, `src/printers.js`, `src/slice-local.js` and
 `src/gcode-preview.js` and is built only into the Print Bridge variant (`__PRINT__` at build time); the
 STL Viewer does not contain it.
 
@@ -27,7 +27,7 @@ print-bridge, `bash slicer/web/app-test.sh`. What the Print Bridge needs from th
 ## Layout
 - `index.html` – user interface (HTML + CSS), identical for both apps
 - `src/main.js` – all viewer logic (commented)
-- `src/print.js` – printing (Print Bridge only)
+- `src/print.js`, `src/printers.js` – Orca server, printers, status, printing (Print Bridge only)
 - `src/repair.js` – mesh repair (close holes, flip faces, split bodies, remove junk triangles)
 - `src/icons.js` – Bauhaus-style icons (SVG)
 - `src/i18n.js` – languages (German/English; the German text is the lookup key, as in the Filament Tracker)
