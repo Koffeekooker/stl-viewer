@@ -11,11 +11,15 @@
 //  see server/printers.py). Login data goes only to the user's own server, over HTTPS.
 // =====================================================================
 import { addTranslations } from './i18n.js';
+import { colourDistance, colourName } from './multi.js';
 import { storeKey } from './storage.js';
 
 const KEY = storeKey('printers');
 const POLL_BUSY = 10000, POLL_IDLE = 30000;      // ms, only while the app is visible
-const SERVER_ONLY = [['Snapmaker U1 (0.4 nozzle)', 'Snapmaker U1']];      // sliced by the server only
+// sliced by the server only
+const SERVER_ONLY = [['Snapmaker U1 (0.4 nozzle)', 'Snapmaker U1'], ['Prusa CORE One INDX 4T HF 0.4 nozzle', 'CORE One INDX 4T'],
+  ['Prusa CORE One INDX 8T HF 0.4 nozzle', 'CORE One INDX 8T']];
+const HEADS_BY_HAND = /INDX/;                    // several heads, but the printer does not report what is loaded
 const KLIPPER = /^(Voron|Snapmaker)/;
 
 const en = () => ({
@@ -36,14 +40,22 @@ const en = () => ({
   'Auf welchem Drucker?': 'On which printer?',
   'Auf {p} drucken?': 'Print on {p}?', 'Ist das Druckbett frei und sauber? Der Druck startet sofort.': 'Is the print bed empty and clean? Printing starts at once.',
   '{p} ist gerade nicht bereit: {s}. Senden ohne Druckstart geht trotzdem.': '{p} is not ready: {s}. You can still send the file without printing.',
+  'Köpfe eintragen': 'Enter heads', '{f} → Kopf {n}': '{f} → head {n}', 'leer': 'empty', 'jetzt {x}': 'now {x}', 'umgelegt': 'remapped',
+  'So kann der Druck nicht starten. Bitte Filament laden oder andere Köpfe wählen und neu slicen.':
+    'The print cannot start like this. Please load filament or choose other heads and slice again.',
+  'Kopf ist am Drucker umgelegt: Bitte die Zuordnung am Drucker zurücksetzen.': 'The head is remapped on the printer: please reset the assignment there.',
+  'Die Farbe passt nicht zum Slicen, gedruckt wird mit der geladenen.': 'The colour differs from slicing; the loaded one is printed.',
+  'Der Drucker meldet seine Köpfe nicht. Stimmt die Liste?': 'The printer does not report its heads. Is the list right?',
+  'schwarz': 'black', 'weiß': 'white', 'grau': 'grey', 'rot': 'red', 'pink': 'pink', 'orange': 'orange', 'gelb': 'yellow', 'grün': 'green',
+  'türkis': 'turquoise', 'blau': 'blue', 'lila': 'purple', 'braun': 'brown', 'beige': 'beige',
   'Nur senden': 'Send only', 'Drucken': 'Print', 'Abbrechen': 'Cancel',
 });
 
 /**
  * ctx: viewer helpers (see print.js); srv: the server connection from print.js;
- * onStatus(): called when printers or their status changed.
+ * onStatus(): called when printers or their status changed; editHeads(machine): opens the list of heads.
  */
-export function initPrinters(ctx, srv, onStatus) {
+export function initPrinters(ctx, srv, onStatus, editHeads) {
   const { $, $$, toast, t, escapeHtml: esc, fmt, ask } = ctx;
   addTranslations('en', en());
 
@@ -61,6 +73,7 @@ export function initPrinters(ctx, srv, onStatus) {
     return mine.concat(fromServer);
   }
   const forMachine = m => list().filter(p => p.machine === m);
+  const ask1 = p => p.own ? { ref: p.ref, machine: p.machine, ...connection(p.own) } : { ref: p.ref, id: p.id };
   const connection = o => ({ type: o.type, host: o.host, user: o.user, password: o.password });
 
   // ---------- status ----------
@@ -100,7 +113,7 @@ export function initPrinters(ctx, srv, onStatus) {
     if (asking || document.hidden || !ps.length || !srv.configured() || !srv.can('status')) { plan(); return; }
     asking = true;
     try {
-      const r = await srv.postJson('/api/status', { printers: ps.map(p => p.own ? { ref: p.ref, ...connection(p.own) } : { ref: p.ref, id: p.id }) });
+      const r = await srv.postJson('/api/status', { printers: ps.map(ask1) });
       states.clear();
       for (const p of ps) if (r[p.ref]) {
         states.set(p.ref, r[p.ref]);
@@ -151,6 +164,11 @@ export function initPrinters(ctx, srv, onStatus) {
     #activeBar #prPill { display: inline-flex; align-items: center; gap: 8px; border-color: var(--line); order: 9; }
     #dlgButtons .chip { padding: 9px 11px; }
     #prMsg { min-height: 1.4em; }
+    .hcRow { display: flex; align-items: center; gap: 9px; padding: 8px 0; border-top: 1px solid var(--line); color: var(--text); }
+    .hcRow i { width: 14px; height: 14px; border-radius: 50%; box-shadow: 0 0 0 1px #0003; flex: none; }
+    .hcRow span { flex: 1; min-width: 0; } .hcRow b { font-weight: 400; color: var(--muted); }
+    .hcRow b[data-s=ok] { color: #1f8f4d; } .hcRow b[data-s=bad] { color: #d0312d; } .hcRow b[data-s=warn] { color: #c26a00; }
+    .hcRows + div { margin-top: 12px; }
   </style>`);
   document.body.insertAdjacentHTML('beforeend', `
   <div class="sheet" id="sheetPrinters"><h3>Drucker</h3><div id="prOver"></div></div>
@@ -162,6 +180,7 @@ export function initPrinters(ctx, srv, onStatus) {
       <span>IP-Adresse</span><input class="txt" id="prHost" placeholder="192.168.178.XX" inputmode="url" autocapitalize="off" autocomplete="off">
       <span class="prLogin">Benutzer</span><input class="txt prLogin" id="prUser" autocapitalize="off" autocomplete="off">
       <span class="prLogin">Passwort</span><input class="txt prLogin" id="prPass" type="password" autocomplete="new-password"></div>
+    <button class="nRow" type="button" id="prHeads" style="margin-top:10px"><span class="nMain">Köpfe eintragen</span><i>›</i></button>
     <div class="row nBtns"><button class="chip" id="prDel">Löschen</button><button class="chip" id="prTest">Testen</button><button class="chip on" id="prSave">Speichern</button></div>
     <p class="hint" id="prMsg"></p>
   </div>`);
@@ -211,8 +230,11 @@ export function initPrinters(ctx, srv, onStatus) {
     $('#prPass').value = p?.password ?? '';
     $('#prDel').style.display = p ? '' : 'none';
     setType(p?.type || (KLIPPER.test(m) ? 'moonraker' : 'prusalink'));
+    const heads = k => { $('#prHeads').style.display = HEADS_BY_HAND.test(k) ? '' : 'none'; };
+    heads(m);
     $('#prModel').onchange = () => {
       const k = $('#prModel').value;
+      heads(k);
       if (ms.some(x => x[1] === $('#prName').value) || !$('#prName').value) $('#prName').value = nameOf(k);
       setType(KLIPPER.test(k) ? 'moonraker' : 'prusalink');
     };
@@ -224,6 +246,7 @@ export function initPrinters(ctx, srv, onStatus) {
     host: $('#prHost').value.trim().replace(/^http:\/\//i, '').replace(/\/+$/, ''),
     user: type === 'prusalink' ? $('#prUser').value.trim() || 'maker' : '', password: type === 'prusalink' ? $('#prPass').value : '',
   });
+  $('#prHeads').onclick = () => editHeads($('#prModel').value);
   $('#prAdd').onclick = () => edit();
   $('#prSave').onclick = () => {
     const p = form();
@@ -261,8 +284,29 @@ export function initPrinters(ctx, srv, onStatus) {
   };
 
   // ---------- print ----------
-  /** Asks where and whether to print. -> { printer, start } or null */
-  async function choose(machine, model) {
+  /** Is on the heads what the G-code was sliced for? rows: [{ label, head, type, colour }] from slicing;
+   *  reported: heads from the printer's status, null if it does not tell. -> { html, bad, note } */
+  function checkHeads(rows, reported) {
+    let bad = false, note = reported ? '' : 'Der Drucker meldet seine Köpfe nicht. Stimmt die Liste?';
+    const html = rows.map(r => {
+      const h = reported ? reported[r.head - 1] || { loaded: false } : null, what = x => `${x.type} ${t(colourName(x.color))}`;
+      let s = '', text = what({ type: r.type, color: r.colour });
+      if (h) {
+        s = 'ok';
+        if (!h.loaded) { s = 'bad'; text = t('leer'); }
+        else if (h.mapped) { s = 'bad'; text = t('umgelegt'); note = 'Kopf ist am Drucker umgelegt: Bitte die Zuordnung am Drucker zurücksetzen.'; }
+        else if (h.type.toUpperCase() !== r.type.toUpperCase()) { s = 'bad'; text = t('jetzt {x}', { x: h.type }); }
+        else if (colourDistance(h.color, r.colour) > 60) { s = 'warn'; text = t('jetzt {x}', { x: what(h) }); note ||= 'Die Farbe passt nicht zum Slicen, gedruckt wird mit der geladenen.'; }
+        bad ||= s === 'bad';
+      }
+      return `<div class="hcRow"><i style="background:${esc(r.colour)}"></i><span>${esc(t('{f} → Kopf {n}', { f: r.label, n: r.head }))}</span><b data-s="${s}">${{ ok: '✓ ', bad: '✕ ', warn: '! ' }[s] || ''}${esc(text)}</b></div>`;
+    }).join('');
+    return { html: `<div class="hcRows">${html}</div>`, bad, note };
+  }
+
+  /** Asks where and whether to print. rows: heads of a multi-head G-code, see checkHeads.
+   *  -> { printer, start } or null */
+  async function choose(machine, model, rows = null) {
     let ps = forMachine(machine);
     if (!ps.length && srv.configured() && !srv.info()) { await srv.connect(true); ps = forMachine(machine); }
     if (!ps.length) {
@@ -278,11 +322,28 @@ export function initPrinters(ctx, srv, onStatus) {
       p = ps.find(x => x.ref === id);
       if (!p) return null;
     }
-    const s = states.get(p.ref), free = !s || ['idle', 'finished'].includes(s.state);
-    const a = await ask(t('Auf {p} drucken?', { p: p.name }),
-      free ? t('Ist das Druckbett frei und sauber? Der Druck startet sofort.')
+    let s = states.get(p.ref);
+    if (rows) {                      // the heads as they are now, not as of the last poll
+      try { s = (await srv.postJson('/api/status', { printers: [ask1(p)] }))[p.ref]; } catch (e) { toast(e.message); return null; }
+      if (s.state === 'offline') { toast(text(s, true)); return null; }
+    }
+    const free = !s || ['idle', 'finished'].includes(s.state);
+    const check = rows && free ? checkHeads(rows, s.heads || null) : null;
+    const withRows = answer => {     // ask() shows plain text: put the list of heads above it
+      if (check) $('#dlgText').innerHTML = `${check.html}<div>${esc($('#dlgText').textContent)}</div>`;
+      return answer;
+    };
+    const more = check?.note ? t(check.note) + ' ' : '';
+    if (check?.bad) {
+      await withRows(ask(t('Auf {p} drucken?', { p: p.name }), check.note.startsWith('Kopf ist') ? t(check.note)
+        : t('So kann der Druck nicht starten. Bitte Filament laden oder andere Köpfe wählen und neu slicen.'),
+        [{ id: 'close', label: t('Schließen'), main: true }]));
+      return null;
+    }
+    const a = await withRows(ask(t('Auf {p} drucken?', { p: p.name }),
+      free ? more + t('Ist das Druckbett frei und sauber? Der Druck startet sofort.')
         : t('{p} ist gerade nicht bereit: {s}. Senden ohne Druckstart geht trotzdem.', { p: p.name, s: text(s, true) }),
-      [{ id: 'cancel', label: t('Abbrechen') }, { id: 'send', label: t('Nur senden'), main: !free }].concat(free ? [{ id: 'print', label: t('Drucken'), main: true }] : []));
+      [{ id: 'cancel', label: t('Abbrechen') }, { id: 'send', label: t('Nur senden'), main: !free }].concat(free ? [{ id: 'print', label: t('Drucken'), main: true }] : [])));
     return a === 'print' || a === 'send' ? { printer: p, start: a === 'print' } : null;
   }
   /** body for POST /api/jobs/{job}/send */
@@ -292,6 +353,8 @@ export function initPrinters(ctx, srv, onStatus) {
   function refresh() { show(); poll(); }
   return {
     refresh, poll, decorate, choose, sendBody,
+    /** heads as the printer reports them: [{ loaded, type, color, filament }] or null */
+    heads: machine => forMachine(machine).map(p => states.get(p.ref)?.heads).find(Boolean) || null,
     /** status of the printer for this Orca machine, for the slice sheet: { html, bar } */
     summary(machine) {
       const p = forMachine(machine)[0], s = p && states.get(p.ref);

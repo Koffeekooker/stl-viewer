@@ -16,7 +16,7 @@ recently opened files (stored offline) · Android “Share → STL Viewer”.
   **Slice** button – slice on the phone (Mini-Slicer) or on the Orca server (OrcaSlicer on your own Mac) and
   send straight to your own printers.
 
-All app source lives here. The print feature is in `src/print.js`, `src/printers.js`, `src/slice-local.js` and
+All app source lives here. The print feature is in `src/print.js`, `src/printers.js`, `src/slice-local.js`, `src/multi.js` and
 `src/gcode-preview.js` and is built only into the Print Bridge variant (`__PRINT__` at build time); the
 STL Viewer does not contain it.
 

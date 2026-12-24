@@ -15,10 +15,10 @@ The owner does not want separate code bases. Therefore, for **every** change to 
 ## What the Print Bridge relies on
 
 - `src/print.js` calls `initLocalSlicer` (`src/slice-local.js`) and `initPrinters` (`src/printers.js`: printers,
-  status, print question); these files and `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
+  status, print question); these files, `src/multi.js` (colours of a 3MF) and `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
 - What `initPrint(ctx)` receives from `src/main.js` (list at the top of `src/print.js`): `$`, `$$`, `toast`,
   `fmt`, `escapeHtml`, `t`, `ask` (dialog with buttons; each button carries `data-id`), `busy` (`show`/`set`/`hide`), `content()`,
-  `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()`, `overAngle()`, `setPrinterBed()`, `closeSheets()`, `openSheet(sel)`, `updateActive()`,
+  `visibleParts()`, `partCount()`, `setPartColors()`, `updateView()`, `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()` (for a 3MF with `blob` and `multi`), `overAngle()`, `setPrinterBed()`, `closeSheets()`, `openSheet(sel)`, `updateActive()`,
   `restart()`, `restarted()` (very first start).
   Whoever changes any of these also adapts `print.js` and `slice-local.js`.
 - User interface: CSS variables (`--bg`, `--panel`, `--line`, `--accent` …) and the classes `.chip`,

@@ -18,9 +18,12 @@
  *   $, $$, toast, fmt, escapeHtml, t – helpers (t = translate)
  *   content()        – the model group (or null)
  *   visibleParts()   – parts currently shown
+ *   partCount()      – number of all parts
+ *   setPartColors(l) – colour per part (heads of a multi-head printer), null = the viewer's own
  *   exportSTL()      – visible parts, current orientation, as binary STL Blob
- *   currentFile()    – { name, size } of the loaded file
+ *   currentFile()    – { name, size } of the loaded file; for a 3MF also blob and multi (multi.js)
  *   closeSheets()
+ *   updateView()     – the open sheet changed its height: move the model into the free part of the screen
  *   setPrinterBed({ name, x, y, z }) – show this bed in the 3D view
  *   overAngle()      – overhang angle of the viewer (degrees from vertical)
  *   openSheet(sel)   – open a sheet (closes the others)
@@ -167,7 +170,7 @@ export function initPrint(ctx) {
     /** what this server can do (servers before 1.3 have no "features") */
     can: f => !!info?.features?.includes(f),
   };
-  const printers = initPrinters(ctx, server, () => panel.refreshPrinters());
+  const printers = initPrinters(ctx, server, () => panel.refreshPrinters(), m => panel.editHeads(m, '#sheetPrinter'));
   const panel = initLocalSlicer({ ...ctx, setPrinterBed: showBed }, server, printers);
 
   async function open() {

@@ -19,6 +19,7 @@ import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshBVH } from 'three-mesh-bvh';   // fast ray casting for the thin-wall check
+import { readMulti } from './multi.js';      // colours of a 3MF, Print Bridge build only
 import { initPrint } from './print.js';     // only kept in the Print Bridge build
 import { APP_ID, DB_NAME, storeKey, takeOverRecent } from './storage.js';
 import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
@@ -442,6 +443,7 @@ function disposeModel() {
 
 function buildModel(list) {
   disposeModel();
+  headColors = null;
   content = new THREE.Group();
   parts = list.map(({ name, geom }) => {
     // colour attribute, filled by updateColors()
@@ -467,7 +469,13 @@ function buildModel(list) {
 
 /** One part: base colour from the picker. Several parts: each gets its own
  *  hue, stepped by the golden ratio so neighbours look clearly different. */
+let headColors = null;       // Print Bridge: colour per part = the filament it is printed with
 function assignPartColors() {
+  if (headColors?.length === parts.length) {
+    parts.forEach((p, i) => p.color.set(headColors[i]));
+    updateColors();
+    return;
+  }
   const base = new THREE.Color(settings.color);
   const hsl = base.getHSL({});
   parts.forEach((p, i) => {
@@ -1067,6 +1075,10 @@ async function loadFile(blob, name, { remember = true } = {}) {
     const saved = await findRecent(name, blob.size);
     if (saved?.quat) content.quaternion.fromArray(saved.quat);
     currentFile = { name, size: blob.size, format: fmtName };
+    if (__PRINT__ && fmtName === '3mf') {
+      currentFile.blob = blob;
+      try { currentFile.multi = readMulti(buf); } catch (e) { console.warn('colours of the 3MF not read', e); }
+    }
     $('#fileName').innerHTML = `${escapeHtml(name)}<small>${fmtName.toUpperCase()} · ${fmtBytes(blob.size)}${parts.length > 1 ? t(' · {n} Teile', { n: parts.length }) : ''}</small>`;
     document.title = `${name} – ${APP_NAME}`;
     $('#empty').style.display = 'none';
@@ -1481,6 +1493,9 @@ if (__PRINT__) {
     $, $$, toast, fmt, escapeHtml, closeSheets, openSheet, updateActive, t, busy, ask,
     content: () => content,
     visibleParts,
+    partCount: () => parts.length,
+    updateView: updateViewOffset,
+    setPartColors: list => { if (String(list) !== String(headColors)) { headColors = list; assignPartColors(); } },
     exportSTL: exportVisibleSTL,
     currentFile: () => currentFile,
     overAngle: () => settings.overAngle,

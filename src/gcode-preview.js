@@ -34,11 +34,11 @@ const TYPE_GROUP = {
 const OTHER = 6;
 
 /**
- * G-code (Uint8Array) -> { layers: [{ z, seg: Float32Array (x0,y0,x1,y1)…, grp: Uint8Array }], box }
+ * G-code (Uint8Array or text) -> { layers: [{ z, seg: Float32Array (x0,y0,x1,y1)…, grp: Uint8Array }], box }
  * Only extrusions after the first ;LAYER_CHANGE (the purge line of the start G-code is left out).
  */
 export function parseGcode(bytes) {
-  const text = new TextDecoder().decode(bytes);
+  const text = typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes);      // text: from the server
   const layers = [];
   let seg = null, grp = null, cur = null;
   let x = 0, y = 0, group = OTHER, relE = true, lastE = 0;
