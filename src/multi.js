@@ -3,7 +3,8 @@
 //
 //  readMulti() finds out which colours ("extruder" numbers) a file has, how they are called, which
 //  part of the viewer has which colour, and the slicing settings stored at the object. The file itself
-//  goes unchanged to the Orca server, which puts the colours on the heads (server/multicolor.py).
+//  goes unchanged to the Orca server, which puts the colours on the heads (server/multicolor.py);
+//  for the slicer on the phone prepare-3mf.js does it.
 //  Small helpers for colours are here, too.
 // =====================================================================
 import { strFromU8, unzipSync } from 'three/addons/libs/fflate.module.js';

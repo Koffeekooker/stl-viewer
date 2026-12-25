@@ -15,7 +15,7 @@ The owner does not want separate code bases. Therefore, for **every** change to 
 ## What the Print Bridge relies on
 
 - `src/print.js` calls `initLocalSlicer` (`src/slice-local.js`) and `initPrinters` (`src/printers.js`: printers,
-  status, print question); these files, `src/multi.js` (colours of a 3MF) and `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
+  status, print question); these files, `src/multi.js` (colours of a 3MF), `src/prepare-3mf.js` (its twin in Python: `server/multicolor.py`) and `src/gcode-preview.js` go only into the Print Bridge build (`__PRINT__`).
 - What `initPrint(ctx)` receives from `src/main.js` (list at the top of `src/print.js`): `$`, `$$`, `toast`,
   `fmt`, `escapeHtml`, `t`, `ask` (dialog with buttons; each button carries `data-id`), `busy` (`show`/`set`/`hide`), `content()`,
   `visibleParts()`, `partCount()`, `setPartColors()`, `updateView()`, `bedCopy()`, `clearColor()`, `exportSTL()` (binary STL, visible parts, current orientation), `currentFile()` (for a 3MF with `blob` and `multi`), `overAngle()`, `setPrinterBed()`, `closeSheets()`, `openSheet(sel)`, `updateActive()`,
