@@ -90,7 +90,7 @@ function footprint(read, root) {
  * buf: the 3MF; map: { colour of the file: head }; ownKeys: Set of settings the app sends itself; rotation: [x, y, z, w] or null;
  * bed: [x0, y0, x1, y1] -> { data: Uint8Array, keepLayout, copies }
  */
-export function prepare3mf(buf, map, ownKeys, rotation, bed) {
+export function prepare3mf(buf, map, ownKeys, rotation, bed, copies = 1) {
   const files = unzipSync(new Uint8Array(buf), { filter: f => !f.name.endsWith('/') && !DROP.test(f.name) });
   if (!files[MAIN] || !files[SETTINGS]) throw new Error('Die 3MF enthält keine Farben von Orca oder Bambu Studio');
   const head = n => { if (!map[n]) throw new Error(`Für Farbe ${n} ist kein Kopf gewählt`); return map[n]; };
@@ -122,6 +122,7 @@ export function prepare3mf(buf, map, ownKeys, rotation, bed) {
   const root = xml(strFromU8(strToU8(read(MAIN).replace(/<mesh\b[\s\S]*?<\/mesh>/g, ''), true)));
   const items = local(root, 'item').filter(e => e.getAttribute('printable') !== '0');
   let keepLayout = false;
+  const changed = rotation || copies > 1;       // the main file is written from text
   if (rotation) {
     const r = rotationRows(rotation);
     text[MAIN] = read(MAIN).replace(/<item\b[^>]*>/g, m => {
@@ -129,10 +130,14 @@ export function prepare3mf(buf, map, ownKeys, rotation, bed) {
       const v = rotateTransform(parseTransform(t?.[1]), r).map(x => String(Number(x.toPrecision(9)))).join(' ');
       return t ? m.replace(t[0], `transform="${v}"`) : m.slice(0, 5) + ` transform="${v}"` + m.slice(5);
     });
-  } else if (items.length > 1 && bed) {
+  } else if (copies === 1 && items.length > 1 && bed) {
     const f = footprint(read, root);
     keepLayout = !!f && f[0] >= bed[0] && f[1] >= bed[1] && f[2] <= bed[2] && f[3] <= bed[3];
   }
+
+  // every printable object n times; Orca arranges them
+  if (copies > 1) text[MAIN] = read(MAIN).replace(/<item\b[^>]*?(?:\/>|>[\s\S]*?<\/item>)/g,
+    m => (/\bprintable="0"/.test(m) ? m : m.repeat(copies)));
 
   const cache = new Map();
   const paint = c => { if (!cache.has(c)) cache.set(c, recodePaint(c, head)); return cache.get(c); };
@@ -143,10 +148,58 @@ export function prepare3mf(buf, map, ownKeys, rotation, bed) {
       ? m.replace(/(\bextruder=")(\d+)"/, (_, a, n) => `${a}${head(int(n))}"`) : m)), true);
     else if (name.endsWith('.model') && read(name).includes('paint_color='))
       out[name] = strToU8(read(name).replace(/(paint_color=")([0-9A-Fa-f]+)"/g, (_, a, c) => `${a}${paint(c)}"`), true);
-    else out[name] = name === MAIN && rotation ? strToU8(text[MAIN], true) : files[name];
+    else out[name] = name === MAIN && changed ? strToU8(text[MAIN], true) : files[name];
     delete text[name]; delete files[name];
   }
   return { data: zipSync(out, { level: 1 }), keepLayout, copies: items.length };
+}
+
+/**
+ * A 3MF with n copies of one object, for every model without colours: stl is the binary STL of the app, name the
+ * object name (as the file name of the STL, for the object labels in the G-code), head the extruder, from 1.
+ * The phone and the server get the same file; Orca arranges the copies.
+ */
+export function copies3mf(stl, name, copies, head = 1) {
+  const dv = new DataView(stl), n = dv.getUint32(80, true);
+  const ids = new Map(), points = [], faces = [];
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0, o = 96; i < n; i++, o += 50) {            // skip the 12-byte normal of each triangle
+    const face = [0, 1, 2].map(v => {
+      const p = [0, 1, 2].map(k => dv.getFloat32(o + 12 * v + 4 * k, true));
+      const key = p.join(' ');
+      let id = ids.get(key);
+      if (id === undefined) {
+        ids.set(key, id = points.length);
+        points.push(p);
+        for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+      }
+      return id;
+    });
+    if (face[0] !== face[1] && face[1] !== face[2] && face[0] !== face[2]) faces.push(face);
+  }
+  const mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]];
+  const num = v => String(Number(v.toPrecision(9)));
+  const escape = s => s.replace(/[\x00-\x1f]/g, '_').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  // in pieces: one string for a large mesh would be too long
+  const pieces = [], add = (list, line) => { for (let i = 0; i < list.length; i += 20000) pieces.push(strToU8(list.slice(i, i + 20000).map(line).join(''))); };
+  const put = s => pieces.push(strToU8(s));
+  const head3mf = '<?xml version="1.0" encoding="UTF-8"?>';
+  put(head3mf + '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">'
+    + '<metadata name="Application">OrcaSlicer-2.5.3</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><resources><object id="1" type="model"><mesh><vertices>');
+  add(points, p => `<vertex x="${num(p[0] - mid[0])}" y="${num(p[1] - mid[1])}" z="${num(p[2] - mid[2])}"/>`);
+  put('</vertices><triangles>');
+  add(faces, f => `<triangle v1="${f[0]}" v2="${f[1]}" v3="${f[2]}"/>`);
+  put('</triangles></mesh></object></resources><build>'
+    + '<item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 100 0" printable="1"/>'.repeat(copies) + '</build></model>');
+  const model = new Uint8Array(pieces.reduce((a, p) => a + p.length, 0));
+  pieces.reduce((at, p) => { model.set(p, at); return at + p.length; }, 0);
+  const types = 'http://schemas.openxmlformats.org/package/2006/';
+  return zipSync({
+    '[Content_Types].xml': strToU8(`${head3mf}<Types xmlns="${types}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>`),
+    '_rels/.rels': strToU8(`${head3mf}<Relationships xmlns="${types}relationships"><Relationship Target="/${MAIN}" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>`),
+    [MAIN]: model,
+    [SETTINGS]: strToU8(`${head3mf}<config><object id="1"><metadata key="name" value="${escape(name)}"/><metadata key="extruder" value="${head}"/></object></config>`),
+  }, { level: 1 });
 }
 
 /** Orca drops the prime tower when all heads have the same profile and colour: see distinct_colours() in multicolor.py */

@@ -27,7 +27,7 @@ import { BufferAttribute, BufferGeometry, DoubleSide, DirectionalLight, Hemisphe
 import { addTranslations } from './i18n.js';
 import { storeKey } from './storage.js';
 import { colourName } from './multi.js';
-import { distinctColours, prepare3mf } from './prepare-3mf.js';
+import { copies3mf, distinctColours, prepare3mf } from './prepare-3mf.js';
 import { memoryWarning, triangleCount } from './mem-warning.js';
 import { initGcodePreview, parseGcode } from './gcode-preview.js';
 import { INFILL_ICONS } from './slicer-icons.js';
@@ -91,6 +91,11 @@ const en = () => ({
   'Du hast Einstellungen geändert. Beim Wechsel gelten wieder die Werte des neuen Profils.':
     'You changed settings. After the switch the values of the new profile apply again.',
   'Verwerfen und wechseln': 'Discard and switch',
+  'Anzahl': 'Copies', 'Eine Kopie weniger': 'One copy less', 'Eine Kopie mehr': 'One copy more',
+  'Alle Kopien sind gleich. Orca ordnet sie auf der Platte an. Zeit und Gewicht gelten für alle zusammen.':
+    'All copies are the same. Orca arranges them on the plate. Time and weight are for all of them.',
+  'Das Modell hat {n} Mio. Dreiecke, dazu {c} Kopien. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer sind weniger Kopien oder das Slicen am Server.':
+    'The model has {n} million triangles, and {c} copies are to be printed. Slicing needs at least about {gb} GB of memory for that; this device reports {dev} GB. It may fail. Safer: fewer copies or slicing on the server.',
   'Wände': 'Walls', 'Infill': 'Infill', 'Brim': 'Brim', 'Abstand': 'Gap', 'Stützen': 'Supports',
   'Aus': 'Off', 'Vom Bett': 'From bed', 'Überall': 'Everywhere',
   'Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.':
@@ -197,6 +202,13 @@ export function initLocalSlicer(ctx, mac, printers) {
     #printLocal .lsWide { grid-column: 1 / -1; } #printLocal .lsF > .w15 { flex-grow: 1.5; }
     #printLocal .lsC > small { display: block; margin: 0 0 2px 2px; font-size: 11.5px; color: var(--muted); }
     #printLocal .ng > span > small { display: block; max-width: 72px; font-size: 11px; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+    #lsCount { flex: none; margin-right: auto; color: var(--accent); font-size: 16px; white-space: nowrap; }
+    #printLocal .lsN { display: flex; gap: 6px; }
+    #printLocal .lsN > .chip { flex: none; width: 52px; padding: 6px 0; font-size: 18px; line-height: 1.2; }
+    #printLocal .lsN > .chip:disabled { color: var(--muted); }
+    #printLocal .lsN > input { flex: none; width: 56px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; color: inherit; font: inherit; font-size: 15px; text-align: center; padding: 6px 0; outline: none; }
+    #printLocal .lsN > input.on { color: var(--accent); border-color: var(--accent); }
+    #printLocal .lsN > input:focus { border-color: var(--accent); }
     #lsStruct { width: 100%; padding: 8px 10px; border-radius: 10px; font-size: 14px; display: flex; justify-content: space-between; gap: 6px; text-align: left; }
     #lsStruct > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #lsStruct > i { font-style: normal; font-size: 11px; color: var(--muted); align-self: center; } #lsStruct[aria-expanded=true] > i { transform: scaleY(-1); }
@@ -253,10 +265,10 @@ export function initLocalSlicer(ctx, mac, printers) {
   const dirty = () => {
     if (!S) return false;
     const v = startValues();
-    return valueKeys().some(k => st.settings[k] !== v[k]) || (!!multi() && headsTouched());
+    return copies > 1 || valueKeys().some(k => st.settings[k] !== v[k]) || (!!multi() && headsTouched());
   };
   let started = null;        // the start values that were set last
-  const resetValues = () => { started = startValues(); for (const k of valueKeys()) st.settings[k] = started[k]; tower = volume = supPart = null; supHead = 0; gap0 = false; };
+  const resetValues = () => { started = startValues(); for (const k of valueKeys()) st.settings[k] = started[k]; tower = volume = supPart = null; supHead = 0; gap0 = false; copies = 1; showCount(); };
   /** true if it is fine to go on: nothing changed, or the user agrees to drop the changed values */
   async function confirmDiscard() {
     if (!dirty()) return true;
@@ -320,6 +332,25 @@ export function initLocalSlicer(ctx, mac, printers) {
     ...(isLocal() ? {} : { bedFirst: null, bedOther: null, nozzleFirst: null, nozzleOther: null }) });
 
   // ---------- several heads ----------
+  // ---------- copies ----------
+  const MAX_COPIES = 99;
+  let copies = 1;            // like the other values: 1 again for a new model and with "Profilwerte"
+  /** "× 4" beside the file name; its own element, so that a long name cannot cut it off */
+  function showCount() {
+    let e = $('#lsCount');
+    if (!e) {
+      $('#fileName').insertAdjacentHTML('afterend', '<b id="lsCount"></b>');
+      e = $('#lsCount');
+    }
+    e.textContent = copies > 1 ? `× ${copies}` : '';
+    e.style.display = copies > 1 ? '' : 'none';
+    $('#fileName').style.flex = copies > 1 ? '0 1 auto' : '';      // the number directly after the name
+  }
+  function setCopies(n) {
+    n = Number.isFinite(n) ? Math.min(Math.max(Math.round(n), 1), MAX_COPIES) : copies;
+    if (n !== copies) { copies = n; changed(); } else marks();
+  }
+
   let headMap = {};          // colour of the 3MF -> head; 0 = the only colour of any other model
   let supHead = 0;           // 0 = "Auto": Orca takes the head that prints the layer anyway
   let tower = null;          // null = as in the printer's profile
@@ -486,6 +517,7 @@ export function initLocalSlicer(ctx, mac, printers) {
       <div class="lsF lsWide"><div class="w15">${box(`<select id="lsPrn" aria-label="${escapeHtml(t('Drucker'))}">${printerChoices().map(([k, l]) =>
         `<option value="${escapeHtml(k)}" ${k === sel() ? 'selected' : ''}>${escapeHtml(l)}</option>`).join('')}</select><span id="lsStat"></span>`)}<div id="lsBar"></div></div>
         ${box(`<select id="lsProc" aria-label="${escapeHtml(t('Profil'))}">${options(procs, pr.process, S.processLabel)}</select>`)}</div>
+      <span>${escapeHtml(t('Anzahl'))}</span><div class="lsN"><button class="chip" type="button" data-lsn="-1" aria-label="${escapeHtml(t('Eine Kopie weniger'))}">−</button><input id="lsN" inputmode="numeric" maxlength="3" autocomplete="off" aria-label="${escapeHtml(t('Anzahl'))}"><button class="chip" type="button" data-lsn="1" aria-label="${escapeHtml(t('Eine Kopie mehr'))}">+</button></div>
       ${mh ? headRows() : `<span>Filament</span>${box(`<select id="lsFil">${options(fils, local ? s.filament : pr.filament)}</select>`)}`}
       ${local ? `<span>Temp.</span><div class="lsF">${temp('Düse', 'lsNozF', 'lsNozO')}${temp('Bett', 'lsBedF', 'lsBedO')}</div>
       <p class="hint" id="lsNozHint"></p><p class="hint" id="lsBedHint"></p>` : ''}
@@ -549,6 +581,9 @@ export function initLocalSlicer(ctx, mac, printers) {
     };
     $('#lsProc').onchange = remember;
     if ($('#lsFil')) $('#lsFil').onchange = remember;
+    $$('[data-lsn]').forEach(b => (b.onclick = () => setCopies(copies + Number(b.dataset.lsn))));
+    $('#lsN').onfocus = () => $('#lsN').select();
+    $('#lsN').onchange = () => setCopies(parseInt($('#lsN').value, 10));
     $$('[data-lshead]').forEach(b => (b.onclick = () => {
       const [k, n] = b.dataset.lshead.split(':');
       if (k === 'sup') supHead = Number(n); else headMap[k] = Number(n);
@@ -639,6 +674,7 @@ export function initLocalSlicer(ctx, mac, printers) {
     const mh = multi();
     return [
       ...(mh ? [[t('Farbe 1, Farbe 2 …'), t('Farben der Datei. Klein darunter steht der Name des Teils, daneben wählst du den Kopf, der es druckt.')]] : []),
+      [t('Anzahl'), t('Alle Kopien sind gleich. Orca ordnet sie auf der Platte an. Zeit und Gewicht gelten für alle zusammen.')],
       [t('Struktur'), t('Wände, Deckel und Boden (geschlossene Schichten oben und unten), Infill und Brim. Orange heißt: von dir geändert.')],
       [t('Stützen'), t('Organische Stützen ab {w}° Überhang – wie unter Prüfen → Überhang eingestellt.', { w: ctx.overAngle() })],
       ...(mh ? [[t('Stütz-Kopf'), t('Auto nimmt den Kopf, der die Schicht ohnehin druckt. Das spart Kopfwechsel.')],
@@ -713,6 +749,11 @@ export function initLocalSlicer(ctx, mac, printers) {
     $('#lsPatIc').innerHTML = INFILL_ICONS[s.pattern] || '';
     $('#lsGapRow').style.display = s.brimWidth > 0 ? '' : 'none';
     $('#lsSupHint').textContent = '';           // only warnings, explanations are behind ⓘ
+    $('#lsN').value = copies;
+    $('#lsN').classList.toggle('on', copies > 1);
+    $('[data-lsn="-1"]').disabled = copies <= 1;
+    $('[data-lsn="1"]').disabled = copies >= MAX_COPIES;
+    showCount();
     const here = canHere(), can = canMac(), mh = multi();
     if (mh) {
       for (const [k, n] of [...Object.entries(headMap), ['sup', supHead]])
@@ -796,7 +837,7 @@ export function initLocalSlicer(ctx, mac, printers) {
     if (shownKey() !== shownChoices) {
       const keep = result;
       // a multi-head printer may only now be known: then the values of the file apply, unless something was changed
-      if (!keep && started && valueKeys().every(k => st.settings[k] === started[k]) && !headsTouched()) resetValues();
+      if (!keep && started && copies === 1 && valueKeys().every(k => st.settings[k] === started[k]) && !headsTouched()) resetValues();
       build();
       ctx.setPrinterBed(bedOf());
       if (keep) { result = keep; showResult(); }
@@ -913,12 +954,14 @@ export function initLocalSlicer(ctx, mac, printers) {
       const settings = { ...sliceSettings(), ...(mh ? { bedType: ownMulti().bed_type } : {}) };
       const stl = await ctx.exportSTL().arrayBuffer();
       // very large models: warn before slicing instead of running out of memory halfway
-      const warn = memoryWarning(triangleCount(stl), navigator.deviceMemory);
+      const warn = memoryWarning(triangleCount(stl), navigator.deviceMemory, copies, stl);
       if (warn) {
         busy.hide();
         const go = await ask(t('Sehr großes Modell'),
-          t('Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Server zu slicen.',
-            { n: (triangleCount(stl) / 1e6).toFixed(1), gb: warn.gb.toFixed(1), dev: warn.deviceGB }),
+          t(copies > 1
+            ? 'Das Modell hat {n} Mio. Dreiecke, dazu {c} Kopien. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer sind weniger Kopien oder das Slicen am Server.'
+            : 'Das Modell hat {n} Mio. Dreiecke. Das Slicen braucht dafür mindestens etwa {gb} GB Speicher, dieses Gerät meldet {dev} GB. Es kann scheitern. Sicherer ist, das Modell vorher zu vereinfachen oder am Server zu slicen.',
+            { n: (triangleCount(stl) / 1e6).toFixed(1), c: copies, gb: warn.gb.toFixed(1), dev: warn.deviceGB }),
           [{ id: 'cancel', label: t('Abbrechen') }, { id: 'go', label: t('Trotzdem slicen'), main: true }]);
         if (go !== 'go') throw Object.assign(new Error('canceled'), { canceled: true });
         await busy.show(t('Slicen …'), 0);
@@ -926,21 +969,25 @@ export function initLocalSlicer(ctx, mac, printers) {
       // sizes of the printer profile (most Prusa printers share S.THUMBNAILS)
       const thumbnails = renderThumbnails(stl, mh ? ownMulti().thumbnails : S.thumbnailSizes(st.settings.printer));
       const name = stlName();
-      let multiJob = null, rearranged = false;
+      let multiJob = null, rearranged = false, copied = null;
       if (mh) {
         const spare = choice.heads.find(Boolean).filament;        // empty heads need some profile, they are never used
         multiJob = { printer: mh.machine, process: pr.process, filaments: choice.heads.map(h => h?.filament || spare),
           colours: distinctColours(choice.heads.map(h => h?.color)), tower: choice.tower, support: choice.support_head, head: choice.head,
           primeVolume: choice.prime_volume, supportPart: choice.support_part, supportGap0: choice.support_gap0 };
         if (cs) {
-          const p = prepare3mf(await ctx.currentFile().blob.arrayBuffer(), choice.map, new Set([...S.PROCESS_KEYS, ...S.multiSettings(multiJob).map(kv => kv.split('=')[0])]), choice.rotation, ownMulti().area);
+          const p = prepare3mf(await ctx.currentFile().blob.arrayBuffer(), choice.map, new Set([...S.PROCESS_KEYS, ...S.multiSettings(multiJob).map(kv => kv.split('=')[0])]), choice.rotation, ownMulti().area, copies);
           Object.assign(multiJob, { model3mf: p.data, keepLayout: p.keepLayout });
           rearranged = p.copies > 1 && !p.keepLayout;
         }
       }
+      if (copies > 1 && !cs) {          // one object, n times
+        copied = copies3mf(stl, name, copies, mh ? choice.head : 1);
+        if (multiJob) Object.assign(multiJob, { model3mf: copied, keepLayout: false });
+      }
       busy.set(t('Slicen …'), 0);
       const r = await client.slice({
-        stl, name: cs ? name.replace(/stl$/, '3mf') : name, settings, thumbnails, multi: multiJob,
+        stl: copied && !multiJob ? copied : stl, name: cs || copied ? name.replace(/stl$/, '3mf') : name, settings, thumbnails, multi: multiJob,
         onProgress: (p, text) => { if (!canceled) busy.set(`${t(stage(text))} … ${p} %`, p / 100); },
       });
       result = { ...r, where: 'local', name, file: null, process: pr.process, settings,
@@ -987,9 +1034,9 @@ export function initLocalSlicer(ctx, mac, printers) {
     const m = macTargets()[0], mach = machine(), mh = multi(), cs = colours();
     const choice = mh ? headChoice() : null, rows = choice?.rows;
     if (mh && !choice) return;
-    // a server before 1.6 would ignore these choices without a word
+    // a server before 1.6 (copies: 1.8) would ignore these choices without a word
     if (choice && !mac.can('support_part') && (choice.prime_volume !== null || choice.support_part !== 'all')
-      || choice?.support_gap0 && !mac.can('support_gap0')) {
+      || choice?.support_gap0 && !mac.can('support_gap0') || copies > 1 && !mac.can('copies')) {
       toast(t('Der Orca-Server ist zu alt. Bitte am Mac aktualisieren (server/install.sh).')); return;
     }
     running = true;
@@ -997,7 +1044,10 @@ export function initLocalSlicer(ctx, mac, printers) {
     const settings = sliceSettings(), pr = presets(), name = stlName();
     const fd = new FormData();
     const stl = ctx.exportSTL();
-    if (cs) fd.append('model', ctx.currentFile().blob, name.replace(/stl$/, '3mf')); else fd.append('model', stl, name);
+    if (cs) fd.append('model', ctx.currentFile().blob, name.replace(/stl$/, '3mf'));
+    else if (copies > 1) fd.append('model', new Blob([copies3mf(await stl.arrayBuffer(), name, copies, choice ? choice.head : 1)]), name.replace(/stl$/, '3mf'));
+    else fd.append('model', stl, name);
+    if (copies > 1) fd.append('copies', String(copies));
     if (choice) fd.append('multi', JSON.stringify({ ...choice, rows: undefined }));
     // Orca on the Mac writes no display thumbnails: render them here (sizes of the printer
     // profile, from /api/info) and send them along as raw RGBA, rows bottom-up as Orca keeps them
