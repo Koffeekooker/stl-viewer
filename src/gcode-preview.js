@@ -44,6 +44,9 @@ const TYPES = {
 const SKIN_MAX = 450000;            // lines of the skin; above this only every 2nd, 3rd … layer of walls is drawn, but taller
 const INNER_MAX = 250000;
 const SMOOTH = 200000;              // above this the picture gets coarser while a finger moves it
+const MOVE_MAX = 80000;             // lines of the skin while a finger moves the figure (coarseOf), if it has more
+const MOVE_JOIN = 0.25;             // mm: short lines that bend less than this become one
+const REST = 150;                   // ms without movement until everything is drawn again
 
 /** typed array that grows */
 class Buf {
@@ -169,6 +172,59 @@ export function skinOf(d) {
   return { seg: seg.subarray(0, n * 4), z: z.subarray(0, n * 2), info: info.subarray(0, n * 4), count: n, step };
 }
 
+/** The skin with fewer lines, for turning and zooming: short lines of a curve joined, then only every 2nd, 3rd … layer of walls, but taller */
+export function coarseOf(skin, max = MOVE_MAX, join = MOVE_JOIN) {
+  const { seg: S, z: Z, info: I, count } = skin;
+  const seg = new Float32Array(count * 4), z = new Float32Array(count * 2), info = new Uint8Array(count * 4), layer = new Uint32Array(count);
+  const tops = [];                                               // top of the walls of each layer
+  let n = 0, walls = 0, l = -1, lo = NaN, first = 0;
+  // may the lines first … last become one? All points between must lie close to it
+  const straight = last => {
+    const x0 = S[first * 4], y0 = S[first * 4 + 1], dx = S[last * 4 + 2] - x0, dy = S[last * 4 + 3] - y0, len = Math.hypot(dx, dy);
+    if (len < 1e-6) return false;
+    for (let i = first; i < last; i++) {
+      const px = S[i * 4 + 2] - x0, py = S[i * 4 + 3] - y0, along = (px * dx + py * dy) / len;
+      if (Math.abs(px * dy - py * dx) / len > join || along < 0 || along > len) return false;
+    }
+    return true;
+  };
+  const put = last => {
+    seg[n * 4] = S[first * 4]; seg[n * 4 + 1] = S[first * 4 + 1]; seg[n * 4 + 2] = S[last * 4 + 2]; seg[n * 4 + 3] = S[last * 4 + 3];
+    z[n * 2] = Z[first * 2]; z[n * 2 + 1] = Z[first * 2 + 1];
+    info.set(I.subarray(first * 4, first * 4 + 4), n * 4);
+    layer[n] = l;
+    if (I[first * 4 + 2] === WALL) { walls++; tops[l] = Math.max(tops[l], Z[first * 2 + 1]); }
+    n++;
+  };
+  for (let i = 0; i < count; i++) {
+    if (Z[i * 2] !== lo) { lo = Z[i * 2]; l++; tops[l] = 0; }
+    first = i;
+    let j = i;
+    while (j + 1 < count && j - i < 24 && Z[j * 2 + 2] === lo && Z[j * 2 + 3] === Z[i * 2 + 1] && I[j * 4 + 4] === I[i * 4] && I[j * 4 + 5] === I[i * 4 + 1]
+      && I[j * 4 + 6] === I[i * 4 + 2] && S[j * 4 + 4] === S[j * 4 + 2] && S[j * 4 + 5] === S[j * 4 + 3] && straight(j + 1)) j++;
+    put(j);
+    i = j;
+  }
+  const step = Math.max(1, Math.ceil(walls / Math.max(max - (n - walls), max / 2)));
+  if (step > 1) {
+    // layers with walls, in groups of "step": the first one of each group stands for all of them
+    const withWalls = [];
+    tops.forEach((t, k) => { if (t) withWalls.push(k); });
+    const top = new Map();
+    for (let k = 0; k < withWalls.length; k += step) top.set(withWalls[k], tops[withWalls[Math.min(withWalls.length - 1, k + step - 1)]]);
+    let m = 0;
+    for (let i = 0; i < n; i++) {
+      const wall = info[i * 4 + 2] === WALL;
+      if (wall && !top.has(layer[i])) continue;
+      seg.copyWithin(m * 4, i * 4, i * 4 + 4); info.copyWithin(m * 4, i * 4, i * 4 + 4);
+      z[m * 2] = z[i * 2]; z[m * 2 + 1] = wall ? top.get(layer[i]) : z[i * 2 + 1];
+      m++;
+    }
+    n = m;
+  }
+  return { seg: seg.slice(0, n * 4), z: z.slice(0, n * 2), info: info.slice(0, n * 4), count: n, step };
+}
+
 // ---------- drawing ----------
 // One line = a box without ends and bottom: position = (along 0/1, side -1/+1, bottom/top 0/1), face 0 = side, 1 = top
 const BOX = (() => {
@@ -288,14 +344,15 @@ export function initGcodePreview(ctx) {
     controls.screenSpacePanning = true;
     controls.zoomToCursor = true;
     controls.addEventListener('change', draw);
-    if (skin.count > SMOOTH) {
-      controls.addEventListener('start', () => { sharp(false); });
-      controls.addEventListener('end', () => { sharp(true); draw(); });
+    const c = skin.count > MOVE_MAX ? skin.coarse ||= coarseOf(skin) : null;
+    if (c) {
+      controls.addEventListener('start', () => moving(true));
+      controls.addEventListener('end', () => moving(false));
     }
     const g = geometry(skin.seg, skin.z, skin.info, skin.count);
     const mesh = (mat, order, geo = g) => { const m = new THREE.Mesh(geo, mat); m.frustumCulled = false; m.renderOrder = order; scene.add(m); return m; };
     gl = {
-      renderer, scene, camera, controls, geo: g,
+      renderer, scene, camera, controls, geo: g, coarse: c && geometry(c.seg, c.z, c.info, c.count), full: true,
       solid: mesh(material(), 1),
       // all of these count as transparent for three.js, so that renderOrder alone decides
       rim: mesh(material({ transparent: true, depthTest: false }), 6), lines: mesh(material({ transparent: true, depthTest: false }), 7),
@@ -305,11 +362,26 @@ export function initGcodePreview(ctx) {
     };
     gl.ghost.material.uniforms.alpha.value = 0.3;
   }
+  /** fewer lines while the figure moves, all of them again shortly after (a mouse wheel ends after every notch) */
+  let rest = 0;
+  function moving(on) {
+    clearTimeout(rest);
+    if (!on) { rest = setTimeout(() => detail(true), REST); return; }
+    detail(false);
+  }
+  function detail(full) {
+    if (!gl || gl.full === full) return;
+    gl.full = full;
+    for (const k of ['solid', 'pre', 'ghost']) gl[k].geometry = full ? gl.geo : gl.coarse;
+    if (skin.count > SMOOTH) sharp(full);
+    draw();
+  }
   function close3d() {
+    clearTimeout(rest);
     if (!gl) return;
     gl.controls.dispose();
     for (const k of ['solid', 'rim', 'lines', 'pre', 'ghost']) gl[k].material.dispose();
-    gl.geo.dispose(); gl.lines.geometry.dispose();
+    gl.geo.dispose(); gl.coarse?.dispose(); gl.lines.geometry.dispose();
     gl.renderer.dispose();
     gl.renderer.forceContextLoss();       // gives the memory back at once
     gl = null;
@@ -324,7 +396,7 @@ export function initGcodePreview(ctx) {
     if (!gl) return;
     gl.camera.aspect = view.clientWidth / Math.max(1, view.clientHeight);
     gl.camera.updateProjectionMatrix();
-    sharp(true);
+    sharp(gl.full || skin.count <= SMOOTH);
     draw();
   }
   function fit() {

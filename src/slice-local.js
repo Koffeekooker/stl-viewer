@@ -119,7 +119,9 @@ const en = () => ({
   'Düse von Hand – im Profil {f} / {o} °C.': 'Nozzle set by hand – profile: {f} / {o} °C.',
   // several heads
   'Farbe {n}': 'Color {n}', 'Kopf': 'Head', 'Kopf {n}': 'Head {n}', 'leer': 'empty', 'Stütz-Kopf': 'Supp. head', 'Turm': 'Tower',
-  'Reinigungsturm an': 'Prime tower on', 'Turm {g} g': 'Tower {g} g', 'Reinigungsturm': 'Prime tower',
+  'Reinigungsturm an': 'Prime tower on', 'Turm {g} g': 'Tower {g} g', 'Reinigungsturm': 'Prime tower', 'Reinigungsturm, Spülvolumen je Kopfwechsel': 'Prime tower, purge volume per change of the head',
+  'Spülvolumen': 'Purge volume', '{n} mm³ (Profil)': '{n} mm³ (profile)', 'An': 'On',
+  'Druckt': 'Prints', 'Ganze Stütze': 'Whole support', 'Nur Interface': 'Interface only', 'Wie Profil': 'As profile',
   'Köpfe: {p}': 'Heads: {p}', 'Köpfe eintragen': 'Enter heads', 'Köpfe ändern': 'Change heads',
   'Farbe und Filament trägst du einmal ein. Der U1 meldet beides selbst.': 'Enter color and filament once. The U1 reports both by itself.',
   'Noch nicht bekannt, was geladen ist.': 'Not known yet what is loaded.', 'Noch keine Köpfe eingetragen.': 'No heads entered yet.',
@@ -181,7 +183,7 @@ export function initLocalSlicer(ctx, mac, printers) {
     #printLocal .lsH > .chip { flex: 1 1 0; min-width: 0; padding: 5px 0 4px; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 12.5px; line-height: 1.3; white-space: nowrap; }
     #printLocal .lsH > .chip.on { background: var(--panel); color: var(--text); border-width: 2px; padding: 4px 0 3px; }
     #printLocal .lsH.many { gap: 3px; } #printLocal .lsH.many > .chip { font-size: 12px; border-radius: 8px; }
-    #lsSupHead > span, #lsTowerRow > span { color: var(--muted); font-size: 13px; }
+    #lsSupHead > span, #lsGap0Row > span, #lsTowerRow > span { color: var(--muted); font-size: 13px; }
     .hDot { width: 17px; height: 17px; border-radius: 50%; box-shadow: inset 0 0 0 1px #0003; flex: none; }
     .hDot.none { box-shadow: none; border: 1px dashed var(--muted); }
     #lsHeadsLink { background: none; border: 0; padding: 4px 0; font: inherit; font-size: 13px; color: var(--accent); cursor: pointer; }
@@ -227,10 +229,10 @@ export function initLocalSlicer(ctx, mac, printers) {
   const dirty = () => {
     if (!S) return false;
     const v = startValues();
-    return valueKeys().some(k => st.settings[k] !== v[k]) || (!!multi() && tower !== null);
+    return valueKeys().some(k => st.settings[k] !== v[k]) || (!!multi() && headsTouched());
   };
   let started = null;        // the start values that were set last
-  const resetValues = () => { started = startValues(); for (const k of valueKeys()) st.settings[k] = started[k]; tower = null; };
+  const resetValues = () => { started = startValues(); for (const k of valueKeys()) st.settings[k] = started[k]; tower = volume = null; supPart = 'all'; gap0 = false; };
   /** true if it is fine to go on: nothing changed, or the user agrees to drop the changed values */
   async function confirmDiscard() {
     if (!dirty()) return true;
@@ -297,6 +299,10 @@ export function initLocalSlicer(ctx, mac, printers) {
   let headMap = {};          // colour of the 3MF -> head; 0 = the only colour of any other model
   let supHead = 0;           // 0 = not chosen: the head of the last colour
   let tower = null;          // null = as in the printer's profile
+  let volume = null;         // mm³ per change of the head; null = as in the print profile
+  let supPart = 'all';       // what the support head prints: 'all' | 'interface'
+  let gap0 = false;          // supports touch the model (interface of another material only)
+  const headsTouched = () => tower !== null || volume !== null || supPart !== 'all' || gap0;
   /** the selected printer if it has several heads, else null */
   const multi = () => { const m = S && !isLocal() && macOnlyPrinter(); return m?.heads > 1 ? m : null; };
   /** the slicer's own description of it: then "Hier slicen" works, too */
@@ -362,6 +368,15 @@ export function initLocalSlicer(ctx, mac, printers) {
   const supportHead = () => supHead || headMap[Object.keys(headMap).pop()] || 0;
   const usedHeads = () => new Set([...Object.values(headMap), ...(st.settings.supports !== 'off' ? [supportHead()] : [])].filter(Boolean));
   const towerOn = () => tower ?? !!multi().tower;
+  const profileVolume = () => { const p = presets().process; return multi().prime_volume?.[p] ?? ownMulti()?.prime_volume?.[p] ?? 45; };
+  /** may supports touch the model? Only if the support head prints just the interface, in a material that does not weld to the model */
+  function gap0Allowed() {
+    const h = heads(), sup = h[supportHead() - 1], used = Object.values(headMap).filter(Boolean).map(n => h[n - 1]);
+    const m = multi(), o = ownMulti();        // the server may know more filaments, but only a new one says which are for supports
+    return st.settings.supports !== 'off' && supPart === 'interface' && !!sup && used.length > 0 && !used.includes(null)
+      && S.otherMaterial({ filament_types: { ...o?.filament_types, ...m.filament_types }, support_filaments: m.support_filaments || o?.support_filaments },
+        sup.filament, used.map(x => x.filament));
+  }
   const typeOf = (m, filament) => m.filament_types?.[filament] || '';
 
   function headRow(label, key) {
@@ -455,9 +470,12 @@ export function initLocalSlicer(ctx, mac, printers) {
       <span>Brim</span>${seg('lsbrim', S.BRIM_WIDTHS, v => !v ? t('Aus') : v === lastOf(S.BRIM_WIDTHS) ? `${v} mm` : String(v))}
       <span class="lsGapRow">Abstand</span><div class="lsGapRow" id="lsGapRow">${seg('lsgap', S.BRIM_GAPS, v => v === lastOf(S.BRIM_GAPS) ? `${fmt(v, 1)} mm` : fmt(v, 1))}</div>
       <span>Stützen</span>${seg('lssup', ['off', 'bed', 'everywhere'], v => t({ off: 'Aus', bed: 'Vom Bett', everywhere: 'Überall' }[v]))}
-      ${mh ? `<div id="lsSupHead" style="display:contents">${headRow(t('Stütz-Kopf'), 'sup')}</div>` : ''}
+      ${mh ? `<div id="lsSupHead" style="display:contents">${headRow(t('Stütz-Kopf'), 'sup')}<span>${escapeHtml(t('Druckt'))}</span>${seg('lspart', ['all', 'interface'], v => t(v === 'all' ? 'Ganze Stütze' : 'Nur Interface'))}</div>
+      <div id="lsGap0Row" style="display:contents"><span>${escapeHtml(t('Abstand'))}</span>${seg('lsgap0', ['0', '1'], v => (v === '1' ? '0 mm' : t('Wie Profil')))}</div>` : ''}
       <p class="hint" id="lsSupHint"></p>
-      ${mh ? `<div id="lsTowerRow" style="display:contents"><span>Turm</span>${seg('lstower', ['on', 'off'], v => t(v === 'on' ? 'Reinigungsturm an' : 'Aus'))}</div>
+      ${mh ? `<div id="lsTowerRow" style="display:contents"><span>Turm</span><div class="lsF">${seg('lstower', ['on', 'off'], v => t(v === 'on' ? 'An' : 'Aus'))}${box(`<select id="lsVol" aria-label="${escapeHtml(t('Spülvolumen'))}">${
+        options([...new Set([...S.PRIME_VOLUMES, profileVolume()])].sort((a, b) => a - b), volume ?? profileVolume(), v => (v === profileVolume() ? t('{n} mm³ (Profil)', { n: fmt(v, 0) }) : `${v} mm³`))}</select>`)}</div>
+      <p class="hint">${escapeHtml(t('Reinigungsturm, Spülvolumen je Kopfwechsel'))}</p></div>
       <p class="hint" id="lsFileHint"></p>` : ''}
       </div>
       <div id="lsIso" style="display:none"><b>Erster Start</b><p id="lsIsoText"></p>
@@ -503,6 +521,9 @@ export function initLocalSlicer(ctx, mac, printers) {
       changed();
     }));
     $$('[data-lstower]').forEach(b => (b.onclick = () => { tower = b.dataset.lstower === 'on'; if (tower === !!multi().tower) tower = null; changed(); }));
+    $$('[data-lspart]').forEach(b => (b.onclick = () => { supPart = b.dataset.lspart; changed(); }));
+    $$('[data-lsgap0]').forEach(b => (b.onclick = () => { gap0 = b.dataset.lsgap0 === '1'; changed(); }));
+    if (mh) $('#lsVol').onchange = () => { const v = Number($('#lsVol').value); volume = v === profileVolume() ? null : v; changed(); };
     if ($('#lsHeadsLink')) $('#lsHeadsLink').onclick = () => editHeads(mh.machine);
     $('#lsLoad').onclick = () => { resetValues(); save(); build(); invalidate(); toast(t('Profilwerte geladen')); };
     if (local) for (const [sel, key] of [['#lsBedF', 'bedFirst'], ['#lsBedO', 'bedOther']])
@@ -630,7 +651,6 @@ export function initLocalSlicer(ctx, mac, printers) {
 
   function marks() {
     const s = st.settings;
-    $('#lsLoad').disabled = !dirty();
     const mark = (attr, v) => $$(`[data-${attr}]`).forEach(b => b.classList.toggle('on', b.dataset[attr] === String(v)));
     mark('lsbrim', s.brimWidth); mark('lsgap', s.brimGap); mark('lssup', s.supports);
     $('#lsPatIc').innerHTML = INFILL_ICONS[s.pattern] || '';
@@ -644,11 +664,18 @@ export function initLocalSlicer(ctx, mac, printers) {
       $('#lsSupHead').style.display = s.supports === 'off' ? 'none' : 'contents';
       $('#lsTowerRow').style.display = usedHeads().size > 1 ? 'contents' : 'none';
       mark('lstower', towerOn() ? 'on' : 'off');
+      $('#lsVol').parentElement.style.display = towerOn() ? '' : 'none';
+      mark('lspart', supPart);
+      const mayTouch = gap0Allowed();
+      if (!mayTouch) gap0 = false;               // never comes back by itself
+      $('#lsGap0Row').style.display = mayTouch ? 'contents' : 'none';
+      mark('lsgap0', gap0 ? 1 : 0);
       const f = ctx.currentFile();
       $('#lsFileHint').textContent = !colours() ? '' : [fileHint(),
         f.multi.painted ? t('Die Datei ist bemalt. Die Bemalung wird gedruckt, das Modell oben zeigt sie nicht.') : '',
         f.repaired ? t('Gesliced wird die Originaldatei ohne die Reparatur der App.') : ''].filter(Boolean).join(' ');
     }
+    $('#lsLoad').disabled = !dirty();
     // the same tint for the server button as for "Hier slicen", when it is the only way
     $('#lsMac').classList.toggle('main', !here);
     $('#lsSlice').classList.toggle('main', here);
@@ -709,7 +736,7 @@ export function initLocalSlicer(ctx, mac, printers) {
     if (shownKey() !== shownChoices) {
       const keep = result;
       // a multi-head printer may only now be known: then the values of the file apply, unless something was changed
-      if (!keep && started && valueKeys().every(k => st.settings[k] === started[k]) && tower === null) resetValues();
+      if (!keep && started && valueKeys().every(k => st.settings[k] === started[k]) && !headsTouched()) resetValues();
       build();
       ctx.setPrinterBed(bedOf());
       if (keep) { result = keep; showResult(); }
@@ -843,9 +870,10 @@ export function initLocalSlicer(ctx, mac, printers) {
       if (mh) {
         const spare = choice.heads.find(Boolean).filament;        // empty heads need some profile, they are never used
         multiJob = { printer: mh.machine, process: pr.process, filaments: choice.heads.map(h => h?.filament || spare),
-          colours: distinctColours(choice.heads.map(h => h?.color)), tower: choice.tower, support: choice.support_head, head: choice.head };
+          colours: distinctColours(choice.heads.map(h => h?.color)), tower: choice.tower, support: choice.support_head, head: choice.head,
+          primeVolume: choice.prime_volume, supportPart: choice.support_part, supportGap0: choice.support_gap0 };
         if (cs) {
-          const p = prepare3mf(await ctx.currentFile().blob.arrayBuffer(), choice.map, new Set(S.PROCESS_KEYS), choice.rotation, ownMulti().area);
+          const p = prepare3mf(await ctx.currentFile().blob.arrayBuffer(), choice.map, new Set([...S.PROCESS_KEYS, ...S.multiSettings(multiJob).map(kv => kv.split('=')[0])]), choice.rotation, ownMulti().area);
           Object.assign(multiJob, { model3mf: p.data, keepLayout: p.keepLayout });
           rearranged = p.copies > 1 && !p.keepLayout;
         }
@@ -886,6 +914,7 @@ export function initLocalSlicer(ctx, mac, printers) {
     const rows = cs ? cs.map(c => row(c.name || t('Farbe {n}', { n: c.ex }), headMap[c.ex])) : [row(file.name.replace(/\.[^.]+$/, ''), headMap[0])];
     if (sup && !rows.some(r => r.head === sup)) rows.push(row(t('Stützen'), sup));
     return { heads: h.map(x => x && { filament: x.filament, color: x.color }), tower: towerOn(), support_head: sup, rows,
+      prime_volume: towerOn() ? volume : null, support_part: sup ? supPart : 'all', support_gap0: !!sup && gap0 && gap0Allowed(),
       ...(cs ? { map: { ...headMap }, rotation: Math.abs(q[3]) > 0.999999 ? null : q } : { head: headMap[0] }) };
   }
 
@@ -898,6 +927,10 @@ export function initLocalSlicer(ctx, mac, printers) {
     const m = macTargets()[0], mach = machine(), mh = multi(), cs = colours();
     const choice = mh ? headChoice() : null, rows = choice?.rows;
     if (mh && !choice) return;
+    // a server before 1.6 would ignore these choices without a word
+    if (choice && !mac.can('support_part') && (choice.prime_volume !== null || choice.support_part !== 'all')) {
+      toast(t('Der Orca-Server ist zu alt. Bitte am Mac aktualisieren (server/install.sh).')); return;
+    }
     running = true;
     invalidate();
     const settings = sliceSettings(), pr = presets(), name = stlName();
