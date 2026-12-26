@@ -24,6 +24,7 @@ import { initPrint } from './print.js';     // only kept in the Print Bridge bui
 import { APP_ID, DB_NAME, storeKey, takeOverRecent } from './storage.js';
 import { t, LOCALE, savedLang, setLang, startTranslating } from './i18n.js';
 import { repairMesh } from './repair.js';
+import { simplifyFlat } from './simplify.js';
 import { ICONS } from './icons.js';
 
 // __PRINT__ is set by build.sh: false = STL Viewer, true = Print Bridge.
@@ -139,7 +140,7 @@ const DEFAULT_COLOR = '#ff8a1f';      // orange
 const settings = Object.assign({
   color: DEFAULT_COLOR, printer: 'coreone', material: 'petg', dia: '1.75',
   bed: true, edges: false, ortho: false, wire: false,
-  overOn: false, overAngle: 45, thinLimit: 0.72, rotStep: 90,
+  overOn: false, overAngle: 45, thinLimit: 0.72, rotStep: 90, simplifyStep: 0,
 }, loadSettings());
 
 function loadSettings() {
@@ -859,6 +860,7 @@ async function repairModel() {
   } finally {
     busy.hide();
   }
+  forgetSimplify();
   markDirty();
   currentFile.repaired = true;
   repairTried = true;
@@ -879,11 +881,73 @@ async function repairModel() {
         (left ? t('noch übrig: {s}', { s: meshSummary(parts, false).slice(2) }) : t('keine Fehler mehr.')), 7000);
 }
 
+/** "Flächen vereinfachen": fewer triangles in flat areas, same shape
+ *  (see simplify.js). The old geometry is kept for one "undo". */
+let simplified = [];                                  // [{ p, positions }]
+const SIMPLIFY_TOL = [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2];   // mm, the slider steps
+function forgetSimplify() { simplified = []; $('#btnUnsimplify').style.display = 'none'; }
+async function simplifyModel() {
+  const todo = visibleParts();
+  if (!todo.length) return;
+  if (todo.some(p => p.stats.tris > 1_500_000)) { toast(t('Modell zu groß zum Vereinfachen am Handy.')); return; }
+  const tol = SIMPLIFY_TOL[settings.simplifyStep];
+  const old = [], results = [];
+  let before = 0, after = 0;
+  await busy.show(t('Vereinfache Flächen …'), 0);
+  try {
+    for (const [n, p] of todo.entries()) {
+      // always from the original, so the slider can be moved back and forth
+      const source = simplified.find(s => s.p === p)?.positions || p.geom.attributes.position.array;
+      const { positions, report } = await repairInWorker(source,
+        (step, total) => busy.set(t('Vereinfache Flächen …'), (n + (step - 1) / total) / todo.length), tol);
+      before += report.before;
+      after += report.after;
+      const changed = report.after < report.before;
+      if (changed || simplified.some(s => s.p === p)) {
+        old.push({ p, positions: new Float32Array(source) });
+        results.push(changed ? positions : new Float32Array(source));
+      }
+    }
+  } catch (e) {
+    console.error(e);
+    toast(t('Vereinfachen fehlgeschlagen: {e}', { e: e.message }));
+    return;
+  } finally {
+    busy.hide();
+  }
+  if (!old.length) { toast(t('Keine ebenen Flächen zum Vereinfachen gefunden.')); return; }
+  old.forEach(({ p }, i) => replaceGeometry(p, results[i]));
+  simplified = [...simplified.filter(s => !old.some(o => o.p === s.p)), ...old];
+  $('#btnUnsimplify').style.display = '';
+  markDirty();
+  currentFile.simplified = true;
+  refreshMesh();
+  toast(t('Dreiecke: {a} → {b}', { a: before.toLocaleString(LOCALE), b: after.toLocaleString(LOCALE) }), 6000);
+}
+function showSimplifyTol() {
+  $('#simplifyVal').textContent = `${fmt(SIMPLIFY_TOL[settings.simplifyStep], 3)} mm`;
+  $('#simplifyRange').value = settings.simplifyStep;
+}
+function undoSimplify() {
+  for (const { p, positions } of simplified) replaceGeometry(p, positions);
+  forgetSimplify();
+  currentFile.simplified = false;
+  refreshMesh();
+}
+function refreshMesh() {
+  setErrors(errorsOn && parts.some(p => hasMeshErrors(p.stats)));
+  updateMeshInfo();
+  updateDims();
+  updateInfo();
+  modelChanged();
+  updateMeshBanner();
+}
+
 /** Run repair.js in a Web Worker (repair-worker.js) so the screen stays
  *  alive. Falls back to the main thread if workers are not available. */
-function repairInWorker(positions, onStep) {
+function repairInWorker(positions, onStep, simplify = 0) {
   const copy = new Float32Array(positions);           // the original stays with the part
-  if (typeof Worker === 'undefined') return Promise.resolve(repairMesh(copy, onStep));
+  if (typeof Worker === 'undefined') return Promise.resolve(simplify ? simplifyFlat(copy, onStep, simplify) : repairMesh(copy, onStep));
   return new Promise((resolve, reject) => {
     const w = new Worker('repair-worker.js');
     w.onmessage = e => {
@@ -893,7 +957,7 @@ function repairInWorker(positions, onStep) {
       else if (d.error) { w.terminate(); reject(new Error(d.error)); }
     };
     w.onerror = e => { w.terminate(); reject(new Error(e.message || 'Worker')); };
-    w.postMessage({ positions: copy }, [copy.buffer]);
+    w.postMessage({ positions: copy, simplify }, [copy.buffer]);
   });
 }
 
@@ -1092,6 +1156,7 @@ async function loadFile(blob, name, { remember = true } = {}) {
     updateMeshInfo();
     undoStack.length = 0; $('#btnUndo').disabled = true;
     dirty = false;
+    forgetSimplify();
     bannerHidden = false; repairTried = false;
     updateMeshBanner();
     updateActive();
@@ -1752,7 +1817,7 @@ $('#btnBest').onclick = bestOrientation;
 // ---------------------------------------------------------------------
 function exportName() {
   const base = (currentFile?.name || 'modell').replace(/\.[^.]+$/, '');
-  return `${base}${currentFile?.repaired ? '_repariert' : '_ausgerichtet'}.stl`;
+  return `${base}${currentFile?.repaired ? '_repariert' : currentFile?.simplified ? '_vereinfacht' : '_ausgerichtet'}.stl`;
 }
 // ---------------------------------------------------------------------
 //  Unsaved changes: repaired or re-oriented models are "dirty" until saved
@@ -1762,7 +1827,8 @@ let dirty = false;
 function markDirty() { if (content) dirty = true; }
 async function confirmDiscard() {
   if (!dirty || !content) return true;
-  const what = currentFile?.repaired ? t('repariert und/oder neu ausgerichtet') : t('neu ausgerichtet');
+  const what = currentFile?.repaired ? t('repariert und/oder neu ausgerichtet')
+    : currentFile?.simplified ? t('vereinfacht und/oder neu ausgerichtet') : t('neu ausgerichtet');
   const choice = await ask(t('Änderungen speichern?'),
     t('„{f}“ wurde {w}. Als STL speichern, bevor das neue Modell geladen wird?', { f: currentFile?.name || '', w: what }),
     [{ id: 'cancel', label: t('Abbrechen') }, { id: 'discard', label: t('Verwerfen') }, { id: 'save', label: t('Speichern'), main: true }]);
@@ -1880,6 +1946,11 @@ $('#btnSaveStl').onclick = () => {
 };
 $('#tglErrors').onclick = () => setErrors(!errorsOn);
 $('#btnRepair').onclick = repairModel;
+$('#btnSimplify').onclick = simplifyModel;
+$('#btnUnsimplify').onclick = undoSimplify;
+$('#simplifyRange').oninput = e => { settings.simplifyStep = +e.target.value; showSimplifyTol(); };
+$('#simplifyRange').onchange = () => { saveSettings(); if (simplified.length) simplifyModel(); };
+showSimplifyTol();
 
 // Check sheet: overhangs
 // The overhang limit is shared by "Prüfen → Überhang" and "Ausrichten"

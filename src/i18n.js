@@ -119,6 +119,16 @@ export const I18N = {
     'Achtung – Fehler im Mesh: {s}. Markiert, Details unter „Prüfen“.': 'Warning – mesh errors: {s}. Highlighted, details under “Check”.',
     '⚠ Mesh-Fehler – siehe „Prüfen“': '⚠ Mesh errors – see “Check”',
     'Reparieren': 'Repair',
+    'Flächen vereinfachen': 'Simplify flat areas',
+    'Abweichung': 'Deviation',
+    'Erlaubte Abweichung beim Vereinfachen. Kleine Werte fassen nur wirklich ebene Flächen zusammen, größere auch fast ebene.':
+      'Allowed deviation when simplifying. Small values merge only truly flat areas, larger ones nearly flat areas too.',
+    'Vereinfache Flächen …': 'Simplifying flat areas …',
+    'Vereinfachen fehlgeschlagen: {e}': 'Simplifying failed: {e}',
+    'Modell zu groß zum Vereinfachen am Handy.': 'Model too large to simplify on the phone.',
+    'Keine ebenen Flächen zum Vereinfachen gefunden.': 'No flat areas to simplify.',
+    'Dreiecke: {a} → {b}': 'Triangles: {a} → {b}',
+    'vereinfacht und/oder neu ausgerichtet': 'simplified and/or re-oriented',
     '„Reparieren“ ändert nur die Anzeige hier – die Originaldatei bleibt. Ergebnis mit „Als STL speichern“ (Ansicht) sichern.':
       '“Repair” only changes the model shown here – the original file stays. Keep the result with “Save as STL” (View).',
     'Keine Fehler gefunden – nichts zu reparieren.': 'No errors found – nothing to repair.',
